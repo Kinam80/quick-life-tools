@@ -3,7 +3,7 @@
 로그인도, 설치도 없이 **3초 만에 끝내는 생활 유틸 6종**.
 휴대폰 브라우저에서 한 손으로 쓰도록 만든 모바일 우선 정적 웹앱입니다.
 
-- 🔗 저장소: <https://github.com/Kinam80/quick-life-tools>
+- 🔗 저장소: <https://github.com/Kinam80/-quick-life-tools>
 - 🧱 스택: Vite 7 · React 19 · TypeScript · React Router 7 · Vitest + Testing Library(jsdom)
 - 💸 유료 API 0개: 모든 계산은 브라우저에서, 환율만 무료 공개 API + 캐시 사용
 
