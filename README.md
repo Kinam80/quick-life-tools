@@ -28,7 +28,7 @@ Node.js 20+ 가 필요합니다. (개발 환경에서는 Node 22로 검증)
 ```bash
 npm install
 npm run dev        # http://127.0.0.1:5173
-npm test           # Vitest 125개 테스트
+npm test           # Vitest 138개 테스트
 npm run build      # tsc --noEmit && vite build → dist/
 npm run preview    # 빌드 결과를 로컬에서 확인
 ```
