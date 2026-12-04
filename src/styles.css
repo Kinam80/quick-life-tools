@@ -827,6 +827,74 @@ ol {
   color: var(--warn);
 }
 
+/* 환율 계산기 — 통화 고르기 · 환율 직접 입력 */
+.unit-box select.currency-select {
+  height: 48px;
+  font-size: 14px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+}
+
+.pair-caption {
+  margin-top: -8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.rate-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-soft);
+}
+
+.rate-equation {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.rate-pair {
+  white-space: nowrap;
+}
+
+.rate-input {
+  width: 108px;
+  height: 44px;
+  padding: 0 10px;
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  text-align: right;
+  outline: none;
+}
+
+.rate-input:focus {
+  border-color: var(--brand);
+}
+
+.rate-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.rate-editor .field-help {
+  margin-top: -2px;
+}
+
 .unit-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 40px minmax(0, 1fr);

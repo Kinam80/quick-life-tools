@@ -7,41 +7,107 @@ import { RATE_CACHE_KEY, readJSON, writeJSON, type StorageLike, getStorage } fro
  * - 성공한 환율은 localStorage 에 저장하고 6시간 동안 재사용합니다.
  * - 네트워크가 없거나 두 곳 모두 실패하면 ① 마지막 캐시 → ② 내장 기본 환율 순으로
  *   내려가며, 화면에는 항상 "언제·어디서 온 환율인지"를 표시합니다.
+ * - 통화는 18종을 다루고, 어떤 통화든 서로 바꿀 수 있도록 "1단위당 원화" 표를 기준으로
+ *   교차 환율을 계산합니다. (예: USD → JPY = USD의 원화값 ÷ JPY의 원화값)
  */
 
-export type CurrencyCode = "USD" | "JPY" | "EUR" | "CNY";
+export type CurrencyCode =
+  | "KRW"
+  | "USD"
+  | "JPY"
+  | "EUR"
+  | "CNY"
+  | "GBP"
+  | "AUD"
+  | "CAD"
+  | "HKD"
+  | "SGD"
+  | "TWD"
+  | "THB"
+  | "VND"
+  | "PHP"
+  | "CHF"
+  | "MYR"
+  | "IDR"
+  | "NZD";
 
 export interface CurrencyMeta {
   code: CurrencyCode;
   symbol: string;
   nameKo: string;
   flag: string;
+  /** 금액 표시에 쓰는 소수 자릿수 */
+  decimals: number;
 }
 
 export const CURRENCIES: CurrencyMeta[] = [
-  { code: "USD", symbol: "$", nameKo: "미국 달러", flag: "🇺🇸" },
-  { code: "JPY", symbol: "¥", nameKo: "일본 엔", flag: "🇯🇵" },
-  { code: "EUR", symbol: "€", nameKo: "유로", flag: "🇪🇺" },
-  { code: "CNY", symbol: "¥", nameKo: "중국 위안", flag: "🇨🇳" },
+  { code: "KRW", symbol: "₩", nameKo: "대한민국 원", flag: "🇰🇷", decimals: 0 },
+  { code: "USD", symbol: "$", nameKo: "미국 달러", flag: "🇺🇸", decimals: 2 },
+  { code: "JPY", symbol: "¥", nameKo: "일본 엔", flag: "🇯🇵", decimals: 0 },
+  { code: "EUR", symbol: "€", nameKo: "유로", flag: "🇪🇺", decimals: 2 },
+  { code: "CNY", symbol: "¥", nameKo: "중국 위안", flag: "🇨🇳", decimals: 2 },
+  { code: "GBP", symbol: "£", nameKo: "영국 파운드", flag: "🇬🇧", decimals: 2 },
+  { code: "AUD", symbol: "A$", nameKo: "호주 달러", flag: "🇦🇺", decimals: 2 },
+  { code: "CAD", symbol: "C$", nameKo: "캐나다 달러", flag: "🇨🇦", decimals: 2 },
+  { code: "HKD", symbol: "HK$", nameKo: "홍콩 달러", flag: "🇭🇰", decimals: 2 },
+  { code: "SGD", symbol: "S$", nameKo: "싱가포르 달러", flag: "🇸🇬", decimals: 2 },
+  { code: "TWD", symbol: "NT$", nameKo: "대만 달러", flag: "🇹🇼", decimals: 0 },
+  { code: "THB", symbol: "฿", nameKo: "태국 바트", flag: "🇹🇭", decimals: 2 },
+  { code: "VND", symbol: "₫", nameKo: "베트남 동", flag: "🇻🇳", decimals: 0 },
+  { code: "PHP", symbol: "₱", nameKo: "필리핀 페소", flag: "🇵🇭", decimals: 2 },
+  { code: "CHF", symbol: "CHF", nameKo: "스위스 프랑", flag: "🇨🇭", decimals: 2 },
+  { code: "MYR", symbol: "RM", nameKo: "말레이시아 링깃", flag: "🇲🇾", decimals: 2 },
+  { code: "IDR", symbol: "Rp", nameKo: "인도네시아 루피아", flag: "🇮🇩", decimals: 0 },
+  { code: "NZD", symbol: "NZ$", nameKo: "뉴질랜드 달러", flag: "🇳🇿", decimals: 2 },
 ];
 
-export const CURRENCY_CODES = CURRENCIES.map((currency) => currency.code);
+export const CURRENCY_CODES: CurrencyCode[] = CURRENCIES.map((currency) => currency.code);
 
-/** 1단위당 원화. (JPY는 1엔 기준) */
+export const CURRENCY_MAP: Record<CurrencyCode, CurrencyMeta> = CURRENCIES.reduce(
+  (acc, currency) => {
+    acc[currency.code] = currency;
+    return acc;
+  },
+  {} as Record<CurrencyCode, CurrencyMeta>,
+);
+
+export function currencyMeta(code: CurrencyCode): CurrencyMeta {
+  return CURRENCY_MAP[code];
+}
+
+export function isCurrencyCode(value: string): value is CurrencyCode {
+  return Object.prototype.hasOwnProperty.call(CURRENCY_MAP, value);
+}
+
+/** 1단위당 원화. (JPY는 1엔 기준, VND는 1동 기준) */
 export type KrwPerUnit = Record<CurrencyCode, number>;
 
 /** 최후의 기본값 — 실제 환율과 다를 수 있어 화면에 "기본값"으로 표시합니다. */
 export const DEFAULT_KRW_PER_UNIT: KrwPerUnit = {
-  USD: 1380,
-  JPY: 9.2,
-  EUR: 1500,
-  CNY: 190,
+  KRW: 1,
+  USD: 1320,
+  JPY: 8.21,
+  EUR: 1428,
+  CNY: 197.8,
+  GBP: 1712,
+  AUD: 874,
+  CAD: 925,
+  HKD: 168.5,
+  SGD: 1020,
+  TWD: 40.07,
+  THB: 39,
+  VND: 0.0503,
+  PHP: 20.58,
+  CHF: 1551,
+  MYR: 316.6,
+  IDR: 0.0716,
+  NZD: 711.8,
 };
 
 export const RATE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 export const RATE_FETCH_TIMEOUT_MS = 6000;
 
-export type RateSource = "fawazahmed0" | "open.er-api.com" | "default";
+export type RateSource = "open.er-api.com" | "fawazahmed0" | "default";
 
 export interface RateSnapshot {
   krwPerUnit: KrwPerUnit;
@@ -63,15 +129,53 @@ export interface RatesResult {
 }
 
 export const RATE_PROVIDERS: { source: Exclude<RateSource, "default">; url: string }[] = [
+  { source: "open.er-api.com", url: "https://open.er-api.com/v6/latest/USD" },
   {
     source: "fawazahmed0",
     url: "https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/krw.json",
   },
-  { source: "open.er-api.com", url: "https://open.er-api.com/v6/latest/KRW" },
 ];
 
 function toPositiveNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/** 응답이 진짜 환율표인지 확인하는 최소 통화 — 하나라도 없으면 깨진 응답으로 봅니다. */
+const CORE_FOR_PARSE: CurrencyCode[] = ["USD", "JPY", "EUR", "CNY"];
+
+/**
+ * open.er-api.com: `{ result: "success", time_last_update_unix, rates: { USD: 1, KRW: 1319.7, ... } }`
+ * rates[통화] = 1달러당 그 통화의 양 → 1단위당 원화 = rates.KRW ÷ rates[통화]
+ */
+export function parseErApiJson(payload: unknown): RateSnapshot | null {
+  if (!payload || typeof payload !== "object") return null;
+  const root = payload as Record<string, unknown>;
+  if (root.result !== undefined && root.result !== "success") return null;
+  const rates = root.rates;
+  if (!rates || typeof rates !== "object") return null;
+  const table = rates as Record<string, unknown>;
+  const krwPerUsd = toPositiveNumber(table.KRW);
+  const usdPerUsd = toPositiveNumber(table.USD);
+  if (krwPerUsd === null || usdPerUsd === null) return null;
+  if (CORE_FOR_PARSE.some((code) => toPositiveNumber(table[code]) === null)) return null;
+
+  const krwPerUnit = {} as KrwPerUnit;
+  for (const code of CURRENCY_CODES) {
+    if (code === "KRW") {
+      krwPerUnit.KRW = 1;
+      continue;
+    }
+    const perUsd = toPositiveNumber(table[code]);
+    krwPerUnit[code] = perUsd === null ? DEFAULT_KRW_PER_UNIT[code] : krwPerUsd / perUsd;
+  }
+
+  const updated = toPositiveNumber(root.time_last_update_unix);
+  return {
+    krwPerUnit,
+    source: "open.er-api.com",
+    fetchedAt: Date.now(),
+    ...(updated ? { rateDate: new Date(updated * 1000).toISOString().slice(0, 10) } : {}),
+  };
 }
 
 /**
@@ -84,12 +188,16 @@ export function parseFawazahmedJson(payload: unknown): RateSnapshot | null {
   const krw = root.krw;
   if (!krw || typeof krw !== "object") return null;
   const table = krw as Record<string, unknown>;
-  const krwPerUnit = {} as KrwPerUnit;
+  if (CORE_FOR_PARSE.some((code) => toPositiveNumber(table[code.toLowerCase()]) === null)) {
+    return null;
+  }
 
+  const krwPerUnit = {} as KrwPerUnit;
+  krwPerUnit.KRW = 1;
   for (const code of CURRENCY_CODES) {
+    if (code === "KRW") continue;
     const perKrw = toPositiveNumber(table[code.toLowerCase()]);
-    if (perKrw === null) return null;
-    krwPerUnit[code] = 1 / perKrw;
+    krwPerUnit[code] = perKrw === null ? DEFAULT_KRW_PER_UNIT[code] : 1 / perKrw;
   }
 
   const date = typeof root.date === "string" ? root.date : undefined;
@@ -101,42 +209,25 @@ export function parseFawazahmedJson(payload: unknown): RateSnapshot | null {
   };
 }
 
-/**
- * open.er-api.com: `{ result: "success", time_last_update_unix, rates: { USD: 0.00072, ... } }`
- */
-export function parseErApiJson(payload: unknown): RateSnapshot | null {
-  if (!payload || typeof payload !== "object") return null;
-  const root = payload as Record<string, unknown>;
-  if (root.result !== undefined && root.result !== "success") return null;
-  const rates = root.rates;
-  if (!rates || typeof rates !== "object") return null;
-  const table = rates as Record<string, unknown>;
-  const krwPerUnit = {} as KrwPerUnit;
-
-  for (const code of CURRENCY_CODES) {
-    const perKrw = toPositiveNumber(table[code]);
-    if (perKrw === null) return null;
-    krwPerUnit[code] = 1 / perKrw;
-  }
-
-  const updated = toPositiveNumber(root.time_last_update_unix);
-  return {
-    krwPerUnit,
-    source: "open.er-api.com",
-    fetchedAt: updated ? updated * 1000 : Date.now(),
-  };
-}
+/** 화면 계산에 꼭 필요한 통화들 — 하나라도 없으면 깨진 캐시로 봅니다. */
+const REQUIRED_FOR_SNAPSHOT: CurrencyCode[] = ["KRW", "USD", "JPY", "EUR", "CNY"];
 
 export function isRateSnapshot(value: unknown): value is RateSnapshot {
   if (!value || typeof value !== "object") return false;
   const snapshot = value as Record<string, unknown>;
   const table = snapshot.krwPerUnit as Record<string, unknown> | undefined;
   if (!table || typeof table !== "object") return false;
-  if (!CURRENCY_CODES.every((code) => toPositiveNumber(table[code]) !== null)) return false;
+  if (!REQUIRED_FOR_SNAPSHOT.every((code) => toPositiveNumber(table[code]) !== null)) {
+    return false;
+  }
   if (typeof snapshot.fetchedAt !== "number" || !Number.isFinite(snapshot.fetchedAt)) {
     return false;
   }
-  return snapshot.source === "fawazahmed0" || snapshot.source === "open.er-api.com";
+  return (
+    snapshot.source === "fawazahmed0" ||
+    snapshot.source === "open.er-api.com" ||
+    snapshot.source === "default"
+  );
 }
 
 export function saveRateSnapshot(
@@ -193,9 +284,9 @@ export async function fetchLatestRates(
       if (!response.ok) continue;
       const payload = await response.json();
       const snapshot =
-        provider.source === "fawazahmed0"
-          ? parseFawazahmedJson(payload)
-          : parseErApiJson(payload);
+        provider.source === "open.er-api.com"
+          ? parseErApiJson(payload)
+          : parseFawazahmedJson(payload);
       if (snapshot) return { ...snapshot, fetchedAt: Date.now() };
     } catch {
       // 다음 제공처로
@@ -252,14 +343,35 @@ export async function getRates(options: GetRatesOptions = {}): Promise<RatesResu
 
 export function convertToKrw(amount: number, currency: CurrencyCode, rates: KrwPerUnit): number {
   if (!Number.isFinite(amount) || amount <= 0) return 0;
-  return amount * rates[currency];
+  const rate = rates[currency];
+  return Number.isFinite(rate) && rate > 0 ? amount * rate : 0;
+}
+
+/** 1단위 `from` 이 몇 단위 `to` 인지 (교차 환율) */
+export function crossRate(from: CurrencyCode, to: CurrencyCode, rates: KrwPerUnit): number {
+  const fromRate = rates[from];
+  const toRate = rates[to];
+  if (!Number.isFinite(fromRate) || fromRate <= 0) return 0;
+  if (!Number.isFinite(toRate) || toRate <= 0) return 0;
+  return fromRate / toRate;
+}
+
+/** 어떤 통화든 다른 통화로 (KRW ↔ 외화, 외화 ↔ 외화 모두) */
+export function convertCurrency(
+  amount: number,
+  from: CurrencyCode,
+  to: CurrencyCode,
+  rates: KrwPerUnit,
+): number {
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  return amount * crossRate(from, to, rates);
 }
 
 /** 다른 통화 금액을 달러로 환산 (관세 한도 비교용) */
 export function toUsd(amount: number, currency: CurrencyCode, rates: KrwPerUnit): number {
   if (!Number.isFinite(amount) || amount <= 0) return 0;
   const usdRate = rates.USD;
-  if (!usdRate || usdRate <= 0) return 0;
+  if (!Number.isFinite(usdRate) || usdRate <= 0) return 0;
   return (amount * rates[currency]) / usdRate;
 }
 
@@ -280,11 +392,16 @@ export interface CustomsCheck {
 
 export const CUSTOMS_THRESHOLDS = { us: 200, other: 150 } as const;
 
+/**
+ * 해외직구 면세 한도 확인. 결제한 통화(외화) 기준으로 달러 환산해 비교합니다.
+ * 원화(KRW) 결제는 해외직구가 아니므로 null.
+ */
 export function customsCheck(
   amount: number,
   currency: CurrencyCode,
   rates: KrwPerUnit,
-): CustomsCheck {
+): CustomsCheck | null {
+  if (currency === "KRW") return null;
   const route: CustomsRoute = currency === "USD" ? "us" : "other";
   const thresholdUsd = CUSTOMS_THRESHOLDS[route];
   const usdEquivalent = toUsd(amount, currency, rates);
@@ -300,8 +417,8 @@ export function customsCheck(
 }
 
 const SOURCE_LABEL: Record<RateSource, string> = {
-  fawazahmed0: "currency-api",
   "open.er-api.com": "open.er-api.com",
+  fawazahmed0: "currency-api",
   default: "내장 기본 환율",
 };
 
@@ -317,4 +434,57 @@ export function formatRateTime(fetchedAt: number): string {
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
   return `${month}.${day} ${hours}:${minutes}`;
+}
+
+/* ------------------------------------------------------------------ *
+ * 표시
+ * ------------------------------------------------------------------ */
+
+function rateDecimals(value: number): number {
+  if (!(value > 0)) return 2;
+  if (value >= 1000) return 2;
+  if (value >= 1) return 4;
+  if (value >= 0.01) return 6;
+  return 8;
+}
+
+/** 입력칸에 넣는 환율 문자열 — 쉼표 없이, 의미 있는 자릿수만. */
+export function formatRatePlain(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "";
+  const decimals = rateDecimals(value);
+  const fixed = value.toFixed(decimals);
+  return fixed.includes(".") ? fixed.replace(/0+$/, "").replace(/\.$/, "") : fixed;
+}
+
+/** 화면에 보여 주는 환율 — "1,319.7" */
+export function formatRateValue(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "-";
+  return value.toLocaleString("ko-KR", { maximumFractionDigits: rateDecimals(value) });
+}
+
+/** 통화별 금액 표시 — "138,000원", "1,234.56 USD" */
+export function formatCurrencyAmount(value: number, code: CurrencyCode): string {
+  if (!Number.isFinite(value)) return "-";
+  const meta = CURRENCY_MAP[code];
+  const text = value.toLocaleString("ko-KR", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: meta.decimals,
+  });
+  return code === "KRW" ? `${text}원` : `${text} ${code}`;
+}
+
+/** 금액 입력칸에 되돌려 넣을 때 쓰는 숫자 문자열 — 쉼표·기호 없이. */
+export function formatAmountPlain(value: number, code: CurrencyCode): string {
+  if (!Number.isFinite(value) || value <= 0) return "";
+  const meta = CURRENCY_MAP[code];
+  const fixed = value.toFixed(meta.decimals);
+  return fixed.includes(".") ? fixed.replace(/0+$/, "").replace(/\.$/, "") : fixed;
+}
+
+/** 통화에 맞는 금액 빠른 선택 값 */
+export function amountPresetsFor(code: CurrencyCode): number[] {
+  if (code === "KRW") return [10000, 50000, 100000, 300000, 500000];
+  if (code === "JPY") return [1000, 5000, 10000, 30000, 50000];
+  if (code === "VND" || code === "IDR") return [100000, 500000, 1000000, 2000000, 5000000];
+  return [10, 50, 100, 200, 500];
 }

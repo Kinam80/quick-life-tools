@@ -11,7 +11,7 @@
 
 | 도구 | 경로 | 하는 일 |
 | --- | --- | --- |
-| 💵 환율·해외직구 감각 계산기 | `#/currency` | 달러·엔화·유로·위안 → 원화, 미국 $200 / 기타 $150 면세 한도 경고, 무료 환율 캐시·오프라인 fallback |
+| 💵 환율·해외직구 감각 계산기 | `#/currency` | 18개 통화를 아무 조합으로나(KRW↔외화, 외화↔외화) 실시간 환율로 변환, 환율 직접 입력·되돌리기, 미국 $200 / 기타 $150 면세 한도 경고, 무료 환율 캐시·오프라인 fallback |
 | 📐 생활 단위 변환기 | `#/unit` | 평↔㎡, 인치↔cm, 피트·마일↔m·km, 온스·파운드↔g·kg, 화씨↔섭씨 양방향 변환 + 생활 프리셋 |
 | 🧾 모임 정산·더치페이 & 퍼센트 | `#/calc` | N빵 1인당 금액·나머지(10/100/1,000원 올림·버림), 카톡 정산 문구 복사, 퍼센트 3종 |
 | 🔢 글자 수·바이트 세기 | `#/text-count` | 공백 포함/제외, UTF-8·EUC-KR 바이트, 줄·문단·단어 수 실시간 |
@@ -85,12 +85,15 @@ VITE_ADSENSE_SLOT=           # 광고 슬롯 ID
 
 무료·키 불필요 API 두 곳을 순서대로 시도합니다.
 
-1. `cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/krw.json`
-2. `open.er-api.com/v6/latest/KRW`
+1. `open.er-api.com/v6/latest/USD` (달러 기준 160여 개 통화)
+2. `cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/krw.json` (원화 기준)
 
 - 성공한 환율은 `localStorage`(`qlt:fx:cache:v1`)에 저장하고 **6시간** 동안 재사용합니다.
 - 네트워크가 없거나 두 곳 모두 실패하면 ① 마지막 저장 환율 → ② 내장 기본 환율 순으로 계산합니다.
 - 화면에는 항상 **출처와 기준 시각**이 표시되고, 기본값/오래된 캐시일 때는 그 사실을 따로 알려 줍니다.
+- 지원 통화(18종): KRW·USD·JPY·EUR·CNY·GBP·AUD·CAD·HKD·SGD·TWD·THB·VND·PHP·CHF·MYR·IDR·NZD
+- 어떤 조합이든 `1단위당 원화` 표를 기준으로 교차 환율을 계산합니다. (예: 1 USD = USD 원화값 ÷ JPY 원화값 JPY)
+- 화면의 환율 칸을 직접 고쳐 쓰면 그 값으로 계산하고(`직접 입력` 표시), **실시간 환율로 되돌리기** 버튼으로 원래 환율로 돌아옵니다.
 - 기본 환율은 `src/lib/exchangeRate.ts`의 `DEFAULT_KRW_PER_UNIT`에서 바꿀 수 있습니다.
 
 > 면세 한도($200 / $150)는 목록통관 기준의 **참고용**입니다. 실제 관세는 품목·배송비·신고가에 따라 달라집니다.
@@ -101,12 +104,12 @@ VITE_ADSENSE_SLOT=           # 광고 슬롯 ID
 npm test
 ```
 
-- `src/lib/*.test.ts`: 단위 변환, 정산·퍼센트, 글자 수/바이트, 랜덤(시드 고정), 이름 조합(4×4×3 조합 전수), 환율 파싱·캐시·오프라인 fallback, localStorage, 딥링크, 광고 설정
-- `src/pages/*.test.tsx`: 6개 도구의 입력→결과 통합 테스트, 복사, 즐겨찾기, 룰렛 애니메이션(fake timer)
+- `src/lib/*.test.ts`: 단위 변환, 정산·퍼센트, 글자 수/바이트, 랜덤(시드 고정), 이름 조합(4×4×3 조합 전수), 환율 파싱(18종·교차 환율)·캐시·오프라인 fallback, localStorage, 딥링크, 광고 설정
+- `src/pages/*.test.tsx`: 6개 도구의 입력→결과 통합 테스트, 통화 자유 선택·⇅ 바꾸기·환율 직접 입력/되돌리기, 복사, 즐겨찾기, 룰렛 애니메이션(fake timer)
 - `src/App.test.tsx`: 라우팅, 허브 검색·최근 사용, 라우트별 `<title>`/`<meta description>`, 다음 도구 추천
 - `src/components/AdSlot.test.tsx`: mock 광고, 애드블록/로드 실패 시 슬롯 collapse
 
-현재: **17개 파일 / 125개 테스트 통과**.
+현재: **17개 파일 / 138개 테스트 통과**.
 
 ## 개인정보
 
