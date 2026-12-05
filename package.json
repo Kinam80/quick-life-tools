@@ -6,7 +6,7 @@
   "description": "로그인·설치 없이 3초 만에 쓰는 생활 유틸 6종 (환율·단위·정산·글자수·랜덤·이름)",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node scripts/prerender-routes.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -95,6 +95,11 @@ canonical 주소는 해시 라우트입니다: `.../#/currency`, `.../#/about`.
 앱이 뜨는 순간 `src/lib/deeplink.ts`가 경로/쿼리를 해시 라우트로 정규화합니다.
 `GitHub Pages`의 404.html 리다이렉트 스크립트도 같은 목록을 씁니다.
 
+`npm run build`는 `scripts/prerender-routes.mjs`로 화면별 정적 HTML(`dist/currency/index.html` 등)을
+함께 만듭니다. 그래서 `/quick-life-tools/currency` 같은 딥링크도 **HTTP 404가 아니라 200**으로
+응답하고(=검색엔진·링크 미리보기에 안전), 앱이 뜨자마자 `#/currency`로 정규화됩니다.
+알 수 없는 주소만 `404.html` 안내 화면을 씁니다.
+
 ## 환경 변수
 
 `.env.example`을 복사해 `.env`를 만드세요. **광고를 켜지 않으면 아무 설정도 필요 없습니다.**
@@ -208,7 +213,7 @@ src/
     seo.ts                # 라우트별 title/description/OG/robots
     adManager.ts          # 광고 모드(off/mock/adsense)·스크립트 로드·collapse
 public/                   # 404.html(GitHub Pages), _redirects(Netlify), robots.txt, .nojekyll
-scripts/                  # deploy-gh-pages.mjs (dist → gh-pages 브랜치 배포)
+scripts/                  # deploy-gh-pages.mjs (배포), prerender-routes.mjs (화면별 정적 HTML)
 ```
 
 ## 배포 전 확인 (운영자 체크포인트)
