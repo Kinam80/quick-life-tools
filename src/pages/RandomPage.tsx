@@ -4,9 +4,11 @@ import CopyButton from "../components/CopyButton";
 import CrossToolLink from "../components/CrossToolLink";
 import ResultCard from "../components/ResultCard";
 import SegmentedControl from "../components/SegmentedControl";
+import ToolGuide from "../components/ToolGuide";
 import ToolHeader from "../components/ToolHeader";
 import { pushRecentTool } from "../lib/storage";
 import { usePageMeta } from "../lib/seo";
+import { TOOL_GUIDES } from "../lib/toolGuides";
 import {
   parseItems,
   pickWinners,
@@ -156,6 +158,13 @@ export default function RandomPage() {
           spellCheck={false}
         />
 
+        {items.length === 0 ? (
+          <p className="field-error" role="alert">
+            {mode === "pick" ? "뽑을 항목" : "참가자"}을 1개 이상 입력해 주세요. 줄바꿈이나 쉼표로
+            구분할 수 있어요.
+          </p>
+        ) : null}
+
         {mode === "pick" ? (
           <>
             <div className="field">
@@ -270,6 +279,7 @@ export default function RandomPage() {
 
       <AdSlot placement="random" />
       <CrossToolLink toolId={TOOL.next.id} label={TOOL.next.label} />
+      <ToolGuide sections={TOOL_GUIDES.random} />
     </div>
   );
 }

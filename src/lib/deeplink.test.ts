@@ -49,6 +49,17 @@ describe("딥링크 → 해시 라우트", () => {
     expect(resolveToolRoute({ pathname: "/", search: "?tool=hack", hash: "" })).toBeNull();
   });
 
+  it("안내 페이지(/about·/privacy·/contact) 딥링크도 해시 라우트로 바꾼다", () => {
+    expect(resolveToolRoute({ pathname: "/about", search: "", hash: "" })).toBe("/about");
+    expect(
+      resolveToolRoute({ pathname: "/quick-life-tools/privacy/", search: "", hash: "" }),
+    ).toBe("/privacy");
+    expect(resolveToolRoute({ pathname: "/", search: "?page=contact", hash: "" })).toBe(
+      "/contact",
+    );
+    expect(basePathOf("/quick-life-tools/about")).toBe("/quick-life-tools/");
+  });
+
   it("배포 기준 경로를 계산한다", () => {
     expect(basePathOf("/currency")).toBe("/");
     expect(basePathOf("/quick-life-tools/currency")).toBe("/quick-life-tools/");

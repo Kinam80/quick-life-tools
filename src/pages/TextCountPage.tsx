@@ -3,10 +3,12 @@ import AdSlot from "../components/AdSlot";
 import CopyButton from "../components/CopyButton";
 import CrossToolLink from "../components/CrossToolLink";
 import ResultCard from "../components/ResultCard";
+import ToolGuide from "../components/ToolGuide";
 import ToolHeader from "../components/ToolHeader";
 import { pushRecentTool } from "../lib/storage";
 import { usePageMeta } from "../lib/seo";
 import { buildStatsText, countText, statRows } from "../lib/textCount";
+import { TOOL_GUIDES } from "../lib/toolGuides";
 import { TOOL_MAP } from "../lib/tools";
 
 const TOOL = TOOL_MAP["text-count"];
@@ -81,6 +83,7 @@ export default function TextCountPage() {
 
       <AdSlot placement="text-count" />
       <CrossToolLink toolId={TOOL.next.id} label={TOOL.next.label} />
+      <ToolGuide sections={TOOL_GUIDES["text-count"]} />
     </div>
   );
 }

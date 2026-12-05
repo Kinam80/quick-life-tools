@@ -4,7 +4,7 @@ import { adConfig, loadAdsenseScript, pushAdsenseSlot, shouldRenderAd, type AdCo
 import { TOOL_MAP, type ToolId } from "../lib/tools";
 
 export interface AdSlotProps {
-  /** "hub" 또는 도구 id — 목업 광고에서 추천할 도구를 고릅니다. */
+  /** "hub" 또는 도구 id — 목업 카드에서 추천할 도구를 고릅니다. */
   placement: ToolId | "hub";
   config?: AdConfig;
   /** 테스트/지연 로딩 주입용 */
@@ -22,7 +22,7 @@ const MOCK_COPY: Record<ToolId | "hub", { title: string; text: string; target: T
 };
 
 export default function AdSlot({ placement, config = adConfig(), loader = loadAdsenseScript }: AdSlotProps) {
-  const [state, setState] = useState<AdState>("loading");
+  const [state, setState] = useState<AdState | null>(null);
   const pushed = useRef(false);
   const isAdsense = config.mode === "adsense" && Boolean(config.clientId);
 
@@ -48,8 +48,11 @@ export default function AdSlot({ placement, config = adConfig(), loader = loadAd
     if (!ok) setState("failed");
   }, [state]);
 
+  // 승인 전·미설정(off): 광고 영역을 아예 그리지 않습니다. (빈 박스 없음)
+  if (config.mode === "off") return null;
+
   if (isAdsense) {
-    if (!shouldRenderAd(state)) return null; // 실패·차단 시 빈 공간 없이 사라집니다.
+    if (state === null || !shouldRenderAd(state)) return null; // 로딩·실패·차단 시 자리도 남기지 않습니다.
     return (
       <aside className="ad-slot" data-testid="ad-slot" aria-label="광고">
         <span className="ad-label">광고</span>
@@ -67,8 +70,8 @@ export default function AdSlot({ placement, config = adConfig(), loader = loadAd
   const copy = MOCK_COPY[placement];
   const target = TOOL_MAP[copy.target];
   return (
-    <aside className="ad-slot ad-mock" data-testid="ad-slot" aria-label="광고">
-      <span className="ad-label">광고</span>
+    <aside className="ad-slot ad-mock" data-testid="ad-slot" aria-label="함께 보면 좋은 도구">
+      <span className="ad-label">함께 보기</span>
       <Link className="ad-mock-card" to={target.path}>
         <span className="ad-mock-icon" aria-hidden="true">
           {target.icon}

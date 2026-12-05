@@ -1,9 +1,11 @@
 import { useEffect } from "react";
 
-/** 라우트별 <title>·<meta description> 를 갱신합니다. (SEO/공유 미리보기) */
+/** 라우트별 <title>·<meta description>·OG 태그를 갱신합니다. (SEO/공유 미리보기) */
 export interface PageMeta {
   title: string;
   description: string;
+  /** 404처럼 검색에 남기지 않을 화면 */
+  noindex?: boolean;
 }
 
 export const SITE_NAME = "퀵생활도구";
@@ -32,10 +34,23 @@ export function applyPageMeta(meta: PageMeta): void {
   setMeta('meta[name="description"]', "name", "description", meta.description);
   setMeta('meta[property="og:title"]', "property", "og:title", meta.title);
   setMeta('meta[property="og:description"]', "property", "og:description", meta.description);
+  setMeta('meta[property="og:type"]', "property", "og:type", "website");
+  setMeta('meta[property="og:site_name"]', "property", "og:site_name", SITE_NAME);
+  setMeta('meta[property="og:locale"]', "property", "og:locale", "ko_KR");
+  setMeta('meta[name="twitter:card"]', "name", "twitter:card", "summary");
+  setMeta('meta[name="twitter:title"]', "name", "twitter:title", meta.title);
+  setMeta('meta[name="twitter:description"]', "name", "twitter:description", meta.description);
+
+  setMeta(
+    'meta[name="robots"]',
+    "name",
+    "robots",
+    meta.noindex ? "noindex, follow" : "index, follow",
+  );
 }
 
 export function usePageMeta(meta: PageMeta): void {
   useEffect(() => {
     applyPageMeta(meta);
-  }, [meta.title, meta.description]);
+  }, [meta.title, meta.description, meta.noindex]);
 }

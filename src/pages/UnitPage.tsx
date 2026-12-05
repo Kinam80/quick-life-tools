@@ -5,8 +5,10 @@ import CrossToolLink from "../components/CrossToolLink";
 import PresetChips from "../components/PresetChips";
 import ResultCard from "../components/ResultCard";
 import SegmentedControl from "../components/SegmentedControl";
+import ToolGuide from "../components/ToolGuide";
 import ToolHeader from "../components/ToolHeader";
-import { parseNumberInput } from "../lib/format";
+import { parseNumberInput, numberInputMessage } from "../lib/format";
+import { TOOL_GUIDES } from "../lib/toolGuides";
 import { pushRecentTool } from "../lib/storage";
 import { usePageMeta } from "../lib/seo";
 import { TOOL_MAP } from "../lib/tools";
@@ -61,6 +63,7 @@ export default function UnitPage() {
     draft.side === "to" ? draft.value : converted === null ? "" : formatUnitValue(converted, toId);
 
   const hasValue = parsed !== null;
+  const inputError = numberInputMessage(draft.value);
 
   const hint = useMemo(() => {
     if (category === "area") {
@@ -91,6 +94,15 @@ export default function UnitPage() {
     setFromId(preset.unitId);
     setDraft({ value: String(preset.value), side: "from" });
     setActivePreset(preset.label);
+  };
+
+  /** 같은 단위 종류의 처음 상태로 되돌립니다. */
+  const resetValues = () => {
+    const current = getCategory(category);
+    setFromId(current.defaultFrom);
+    setToId(current.defaultTo);
+    setDraft({ value: String(current.presets[0]?.value ?? ""), side: "from" });
+    setActivePreset(current.presets[0]?.label ?? null);
   };
 
   const swapUnits = () => {
@@ -143,6 +155,8 @@ export default function UnitPage() {
               autoComplete="off"
               value={fromDisplay}
               placeholder={def.placeholder}
+              aria-invalid={inputError ? true : undefined}
+              aria-describedby={inputError ? "unit-input-error" : undefined}
               onChange={(event) => {
                 setDraft({ value: event.target.value, side: "from" });
                 setActivePreset(null);
@@ -174,6 +188,8 @@ export default function UnitPage() {
               autoComplete="off"
               value={toDisplay}
               placeholder={def.placeholder}
+              aria-invalid={inputError ? true : undefined}
+              aria-describedby={inputError ? "unit-input-error" : undefined}
               onChange={(event) => {
                 setDraft({ value: event.target.value, side: "to" });
                 setActivePreset(null);
@@ -193,13 +209,24 @@ export default function UnitPage() {
           </div>
         </div>
 
+        {inputError ? (
+          <p className="field-error" id="unit-input-error" role="alert">
+            {inputError}
+          </p>
+        ) : null}
+
         <PresetChips
           ariaLabel="생활 프리셋"
           presets={def.presets}
           activeLabel={activePreset}
           onPick={handlePreset}
         />
-        <p className="field-help">{hint}</p>
+        <div className="panel-actions">
+          <p className="field-help">{hint}</p>
+          <button type="button" className="text-button" onClick={resetValues}>
+            초기화
+          </button>
+        </div>
       </section>
 
       <ResultCard
@@ -227,6 +254,7 @@ export default function UnitPage() {
 
       <AdSlot placement="unit" />
       <CrossToolLink toolId={TOOL.next.id} label={TOOL.next.label} />
+      <ToolGuide sections={TOOL_GUIDES.unit} />
     </div>
   );
 }

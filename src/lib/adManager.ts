@@ -4,18 +4,21 @@
  * 정책
  * - 노출 위치는 메인 허브 하단과 각 도구 결과 카드 아래 두 곳뿐입니다.
  *   입력을 가리는 전면/팝업 광고는 없습니다.
- * - `mock`(기본): 실제 광고 요청 없이 자체 홍보 카드를 보여 줍니다.
+ * - `off`(기본): 광고 영역 자체를 그리지 않습니다. 승인 전·미설정 상태에서
+ *   빈 박스나 어긋난 레이아웃이 남지 않습니다.
+ * - `mock`: 개발·화면 확인용. 실제 광고 요청 없이 자체 도구 추천 카드를 보여 줍니다.
+ *   (광고로 오해되지 않도록 '광고' 라벨이 아니라 '함께 보기'로 표시합니다.)
  * - `adsense`: 스크립트 로드 실패(애드블록·네트워크 오류·타임아웃)면 슬롯을 통째로
  *   숨겨 빈 공간이 남지 않게 합니다.
  */
 
-export type AdMode = "mock" | "adsense";
+export type AdMode = "off" | "mock" | "adsense";
 
 export interface AdConfig {
   mode: AdMode;
   clientId: string | null;
   slotId: string | null;
-  /** adsense 설정이 불완전해 mock으로 내려온 경우 */
+  /** adsense 설정이 불완전해 광고를 끈 경우 */
   fallbackFrom?: "adsense";
 }
 
@@ -37,11 +40,15 @@ export function resolveAdConfig(env: EnvRecord = readImportMetaEnv()): AdConfig 
   const clientId = (env.VITE_ADSENSE_CLIENT ?? "").trim() || null;
   const slotId = (env.VITE_ADSENSE_SLOT ?? "").trim() || null;
 
-  if (requested !== "adsense") {
+  if (requested === "mock") {
     return { mode: "mock", clientId, slotId };
   }
+  if (requested !== "adsense") {
+    return { mode: "off", clientId, slotId };
+  }
   if (!clientId) {
-    return { mode: "mock", clientId: null, slotId, fallbackFrom: "adsense" };
+    // 승인 전이거나 설정이 빠진 상태: 자리만 남기지 않고 광고를 끕니다.
+    return { mode: "off", clientId: null, slotId, fallbackFrom: "adsense" };
   }
   return { mode: "adsense", clientId, slotId };
 }
@@ -50,7 +57,7 @@ export function adConfig(): AdConfig {
   return resolveAdConfig();
 }
 
-export type AdState = "loading" | "ready" | "failed";
+export type AdState = "ready" | "failed";
 
 /** 로드에 실패했거나 애드블록이면 슬롯을 렌더링하지 않습니다. */
 export function shouldRenderAd(state: AdState): boolean {

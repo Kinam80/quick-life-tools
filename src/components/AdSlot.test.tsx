@@ -15,10 +15,18 @@ describe("광고 슬롯", () => {
     delete (window as unknown as { adsbygoogle?: unknown[] }).adsbygoogle;
   });
 
-  it("mock 모드에서는 자체 홍보 카드를 보여 준다", () => {
+  it("off(기본) 모드에서는 아무것도 그리지 않는다", () => {
+    const { container } = renderSlot(
+      <AdSlot placement="hub" config={{ mode: "off", clientId: null, slotId: null }} />,
+    );
+    expect(screen.queryByTestId("ad-slot")).not.toBeInTheDocument();
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("mock 모드에서는 광고가 아닌 자체 도구 추천 카드를 보여 준다", () => {
     renderSlot(<AdSlot placement="hub" config={{ mode: "mock", clientId: null, slotId: null }} />);
     const slot = screen.getByTestId("ad-slot");
-    expect(slot).toHaveTextContent("광고");
+    expect(slot).toHaveTextContent("함께 보기");
     expect(slot).toHaveTextContent("메뉴 고민 끝");
     expect(slot.querySelector("a")).toHaveAttribute("href", "/random");
   });
@@ -36,11 +44,6 @@ describe("광고 슬롯", () => {
     await waitFor(() => expect(loader).toHaveBeenCalledWith("ca-pub-123"));
     await waitFor(() => expect(screen.queryByTestId("ad-slot")).not.toBeInTheDocument());
     expect(container.innerHTML).toBe("");
-  });
-
-  it("adsense 설정이어도 클라이언트 ID가 없으면 mock 으로 대체한다", () => {
-    renderSlot(<AdSlot placement="unit" config={{ mode: "mock", clientId: null, slotId: null }} />);
-    expect(screen.getByTestId("ad-slot")).toHaveTextContent("해외직구 전에");
   });
 
   it("adsense 스크립트가 로드되면 광고 슬롯을 그린다", async () => {

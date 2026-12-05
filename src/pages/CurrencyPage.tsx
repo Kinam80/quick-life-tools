@@ -5,6 +5,7 @@ import CrossToolLink from "../components/CrossToolLink";
 import NumberField from "../components/NumberField";
 import PresetChips from "../components/PresetChips";
 import ResultCard from "../components/ResultCard";
+import ToolGuide from "../components/ToolGuide";
 import ToolHeader from "../components/ToolHeader";
 import {
   amountPresetsFor,
@@ -25,9 +26,10 @@ import {
   type KrwPerUnit,
   type RatesResult,
 } from "../lib/exchangeRate";
-import { formatNumber, parseNumberInput } from "../lib/format";
+import { formatNumber, numberInputMessage, parseNumberInput } from "../lib/format";
 import { pushRecentTool } from "../lib/storage";
 import { usePageMeta } from "../lib/seo";
+import { TOOL_GUIDES } from "../lib/toolGuides";
 import { TOOL_MAP } from "../lib/tools";
 import type { Preset } from "../lib/units";
 
@@ -79,6 +81,7 @@ export default function CurrencyPage() {
   const amount = parseNumberInput(amountInput);
   const numericAmount = amount !== null && amount > 0 ? amount : 0;
   const hasAmount = numericAmount > 0;
+  const amountError = numberInputMessage(amountInput);
 
   const snapshot = rates.snapshot;
   const fromMeta = currencyMeta(from);
@@ -157,6 +160,9 @@ export default function CurrencyPage() {
   };
 
   const rateInputValue = rateDraft ?? formatRatePlain(liveRate);
+  const rateError =
+    rateDraft === null ? null : numberInputMessage(rateDraft, { positive: true });
+  const rateEmpty = rateDraft !== null && rateDraft.trim() === "";
 
   const copyText = hasAmount
     ? `${formatNumber(numericAmount, fromMeta.decimals)} ${fromMeta.code} = ${formatCurrencyAmount(converted, to)}\n1 ${from} = ${formatRateValue(rate)} ${to} · ${statusText} (${sourceText})`
@@ -236,6 +242,7 @@ export default function CurrencyPage() {
             </span>
           }
           autoFocus
+          error={amountError ?? undefined}
         />
 
         <PresetChips
@@ -255,6 +262,8 @@ export default function CurrencyPage() {
               autoComplete="off"
               aria-label="환율 직접 입력"
               value={rateInputValue}
+              aria-invalid={rateError ? true : undefined}
+              aria-describedby={rateError || rateEmpty ? "rate-input-note" : undefined}
               onChange={(event) => setRateDraft(event.target.value)}
               onFocus={(event) => event.currentTarget.select()}
             />
@@ -263,7 +272,7 @@ export default function CurrencyPage() {
           </div>
 
           <div className="rate-actions">
-            {isManual ? (
+            {rateDraft !== null ? (
               <button type="button" className="refresh-button" onClick={() => setRateDraft(null)}>
                 실시간 환율로 되돌리기
               </button>
@@ -278,6 +287,16 @@ export default function CurrencyPage() {
               </button>
             )}
           </div>
+
+          {rateError ? (
+            <p className="field-error" id="rate-input-note" role="alert">
+              {rateError} 지금은 실시간 환율로 계산하고 있어요.
+            </p>
+          ) : rateEmpty ? (
+            <p className="field-help" id="rate-input-note">
+              환율 칸이 비어 있어 실시간 환율로 계산하고 있어요.
+            </p>
+          ) : null}
 
           <p className={`rate-meta ${rates.status === "default" && !isManual ? "is-warn" : ""}`}>
             {statusText} · {sourceText}
@@ -356,6 +375,7 @@ export default function CurrencyPage() {
 
       <AdSlot placement="currency" />
       <CrossToolLink toolId={TOOL.next.id} label={TOOL.next.label} />
+      <ToolGuide sections={TOOL_GUIDES.currency} />
     </div>
   );
 }

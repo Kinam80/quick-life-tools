@@ -4,6 +4,7 @@ import CopyButton from "../components/CopyButton";
 import CrossToolLink from "../components/CrossToolLink";
 import ResultCard from "../components/ResultCard";
 import SegmentedControl from "../components/SegmentedControl";
+import ToolGuide from "../components/ToolGuide";
 import ToolHeader from "../components/ToolHeader";
 import {
   generateNames,
@@ -22,6 +23,7 @@ import {
   type NamingFavorites,
 } from "../lib/storage";
 import { usePageMeta } from "../lib/seo";
+import { TOOL_GUIDES } from "../lib/toolGuides";
 import { TOOL_MAP } from "../lib/tools";
 
 const TOOL = TOOL_MAP.naming;
@@ -179,6 +181,7 @@ export default function NamingPage() {
 
       <AdSlot placement="naming" />
       <CrossToolLink toolId={TOOL.next.id} label={TOOL.next.label} />
+      <ToolGuide sections={TOOL_GUIDES.naming} />
     </div>
   );
 }

@@ -5,6 +5,7 @@ import CrossToolLink from "../components/CrossToolLink";
 import NumberField from "../components/NumberField";
 import ResultCard from "../components/ResultCard";
 import SegmentedControl from "../components/SegmentedControl";
+import ToolGuide from "../components/ToolGuide";
 import ToolHeader from "../components/ToolHeader";
 import {
   applyDiscount,
@@ -19,9 +20,10 @@ import {
   type RoundingMode,
   type RoundingUnit,
 } from "../lib/calc";
-import { formatKRW, formatNumber, parseNumberInput } from "../lib/format";
+import { formatKRW, formatNumber, numberInputMessage, parseNumberInput } from "../lib/format";
 import { pushRecentTool } from "../lib/storage";
 import { usePageMeta } from "../lib/seo";
+import { TOOL_GUIDES } from "../lib/toolGuides";
 import { TOOL_MAP } from "../lib/tools";
 
 const TOOL = TOOL_MAP.calc;
@@ -51,6 +53,7 @@ export default function CalcPage() {
   }, []);
 
   const total = parseNumberInput(totalInput);
+  const totalError = numberInputMessage(totalInput);
   const split = useMemo(
     () => (total === null ? null : splitBill({ total, people, unit, mode: rounding })),
     [total, people, unit, rounding],
@@ -61,14 +64,34 @@ export default function CalcPage() {
   const base = parseNumberInput(percentBase);
   const pct = parseNumberInput(percentValue);
   const ofResult = base !== null && pct !== null ? percentOf(base, pct) : null;
+  const baseError = numberInputMessage(percentBase);
+  const pctError = numberInputMessage(percentValue);
 
   const price = parseNumberInput(discountPrice);
   const discountPct = parseNumberInput(discountPercent);
   const discount = price !== null && discountPct !== null ? applyDiscount(price, discountPct) : null;
+  const priceError = numberInputMessage(discountPrice);
+  const discountPctError = numberInputMessage(discountPercent);
 
   const from = parseNumberInput(changeFrom);
   const to = parseNumberInput(changeTo);
   const change = from !== null && to !== null ? percentChange(from, to) : null;
+  const fromError = numberInputMessage(changeFrom);
+  const toError = numberInputMessage(changeTo);
+
+  /** 모든 입력을 처음 상태로 되돌립니다. */
+  const resetAll = () => {
+    setTotalInput("87000");
+    setPeople(4);
+    setUnit(100);
+    setRounding("ceil");
+    setPercentBase("300000");
+    setPercentValue("15");
+    setDiscountPrice("50000");
+    setDiscountPercent("20");
+    setChangeFrom("100");
+    setChangeTo("120");
+  };
 
   return (
     <div className="page tool-page">
@@ -84,6 +107,13 @@ export default function CalcPage() {
         ]}
       />
 
+      <div className="tool-toolbar">
+        <p className="tool-toolbar-note">입력하는 즉시 결과가 바뀝니다.</p>
+        <button type="button" className="text-button" onClick={resetAll}>
+          초기화
+        </button>
+      </div>
+
       {mode === "split" ? (
         <>
           <section className="panel">
@@ -95,6 +125,7 @@ export default function CalcPage() {
               placeholder="예: 87000"
               suffix={<span className="field-unit">원</span>}
               inputMode="numeric"
+              error={totalError ?? undefined}
             />
 
             <div className="field">
@@ -209,6 +240,7 @@ export default function CalcPage() {
                 onChange={setPercentBase}
                 inputMode="numeric"
                 suffix={<span className="field-unit">원</span>}
+                error={baseError ?? undefined}
               />
               <NumberField
                 id="percent-value"
@@ -217,6 +249,7 @@ export default function CalcPage() {
                 onChange={setPercentValue}
                 inputMode="decimal"
                 suffix={<span className="field-unit">%</span>}
+                error={pctError ?? undefined}
               />
             </div>
             <p className="inline-result" data-testid="percent-of">
@@ -234,6 +267,7 @@ export default function CalcPage() {
                 onChange={setDiscountPrice}
                 inputMode="numeric"
                 suffix={<span className="field-unit">원</span>}
+                error={priceError ?? undefined}
               />
               <NumberField
                 id="discount-percent"
@@ -242,6 +276,7 @@ export default function CalcPage() {
                 onChange={setDiscountPercent}
                 inputMode="decimal"
                 suffix={<span className="field-unit">%</span>}
+                error={discountPctError ?? undefined}
               />
             </div>
             <p className="inline-result" data-testid="discount-final">
@@ -261,6 +296,7 @@ export default function CalcPage() {
                 value={changeFrom}
                 onChange={setChangeFrom}
                 inputMode="decimal"
+                error={fromError ?? undefined}
               />
               <NumberField
                 id="change-to"
@@ -268,6 +304,7 @@ export default function CalcPage() {
                 value={changeTo}
                 onChange={setChangeTo}
                 inputMode="decimal"
+                error={toError ?? undefined}
               />
             </div>
             <p className="inline-result" data-testid="percent-change">
@@ -290,6 +327,7 @@ export default function CalcPage() {
 
       <AdSlot placement="calc" />
       <CrossToolLink toolId={TOOL.next.id} label={TOOL.next.label} />
+      <ToolGuide sections={TOOL_GUIDES.calc} />
     </div>
   );
 }

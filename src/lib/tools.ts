@@ -204,6 +204,35 @@ export const TOOLS: ToolMeta[] = [
   },
 ];
 
+/** 홈 화면 분류 — 같은 목적의 도구를 묶어 탐색을 돕습니다. */
+export interface ToolGroup {
+  id: string;
+  title: string;
+  note: string;
+  tools: ToolId[];
+}
+
+export const TOOL_GROUPS: ToolGroup[] = [
+  {
+    id: "money",
+    title: "금융·계산",
+    note: "환율과 정산, 돈 계산을 실수 없이",
+    tools: ["currency", "calc"],
+  },
+  {
+    id: "convert",
+    title: "변환·텍스트",
+    note: "단위와 글자 수를 바로 확인",
+    tools: ["unit", "text-count"],
+  },
+  {
+    id: "fun",
+    title: "결정·재미",
+    note: "고민될 때는 무작위로 정하기",
+    tools: ["random", "naming"],
+  },
+];
+
 export const TOOL_MAP: Record<ToolId, ToolMeta> = TOOLS.reduce(
   (acc, tool) => {
     acc[tool.id] = tool;

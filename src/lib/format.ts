@@ -8,6 +8,25 @@ export function parseNumberInput(input: string): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
+/**
+ * 입력값 검증 메시지.
+ * - 빈 값은 오류가 아니라 "아직 입력 전" 상태이므로 null.
+ * - `positive: true` 면 0과 음수를 오류로 봅니다. (직접 입력한 환율)
+ */
+export function numberInputMessage(
+  input: string,
+  options: { positive?: boolean } = {},
+): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const cleaned = trimmed.replace(/[\s,₩원]/g, "");
+  if (cleaned === "") return "숫자만 입력해 주세요. 예: 1,000";
+  const value = Number(cleaned);
+  if (!Number.isFinite(value)) return "숫자만 입력해 주세요. 예: 1,000";
+  if (options.positive && value <= 0) return "0보다 큰 값을 입력해 주세요.";
+  return null;
+}
+
 /** 1234567 -> "1,234,567" */
 export function formatNumber(value: number, maxDecimals = 0): string {
   if (!Number.isFinite(value)) return "-";

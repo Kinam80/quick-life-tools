@@ -50,10 +50,54 @@ describe("메인 허브", () => {
     expect(within(recent).getByText(/정산·퍼센트/)).toBeInTheDocument();
   });
 
-  it("허브 하단에만 광고가 있고 입력을 가리지 않는다", () => {
+  it("승인 전에는 광고 영역을 그리지 않고 입력을 가리지도 않는다", () => {
     open("#/");
-    expect(screen.getByTestId("ad-slot")).toHaveAttribute("aria-label", "광고");
+    expect(screen.queryByTestId("ad-slot")).not.toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("도구를 목적별로 묶어 보여 주고 활용 팁·FAQ를 제공한다", () => {
+    open("#/");
+    expect(screen.getByRole("heading", { name: "금융·계산" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "변환·텍스트" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "결정·재미" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "이렇게 쓰면 더 빨라요" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "자주 묻는 질문" })).toBeInTheDocument();
+    expect(screen.getByText("회원가입이나 로그인이 필요한가요?")).toBeInTheDocument();
+  });
+});
+
+describe("사이트 안내", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+  });
+
+  it("모든 화면에 상단 네비게이션과 푸터가 있다", () => {
+    open("#/unit");
+    const nav = screen.getByRole("navigation", { name: "사이트 안내" });
+    expect(within(nav).getByRole("link", { name: "사이트 소개" })).toHaveAttribute("href", "#/about");
+    expect(within(nav).getByRole("link", { name: "문의" })).toHaveAttribute("href", "#/contact");
+    expect(within(nav).getByRole("link", { name: "개인정보" })).toHaveAttribute("href", "#/privacy");
+
+    const footer = screen.getByRole("navigation", { name: "사이트 정책 및 안내" });
+    expect(within(footer).getByRole("link", { name: "개인정보처리방침" })).toHaveAttribute(
+      "href",
+      "#/privacy",
+    );
+  });
+
+  it("안내 페이지마다 제목과 설명을 바꾼다", () => {
+    const cases: { hash: string; title: string; heading: string }[] = [
+      { hash: "#/about", title: "사이트 소개", heading: "퀵생활도구" },
+      { hash: "#/privacy", title: "개인정보처리방침", heading: "개인정보처리방침" },
+      { hash: "#/contact", title: "문의 안내", heading: "문의 안내" },
+    ];
+    for (const item of cases) {
+      const view = open(item.hash);
+      expect(document.title).toContain(item.title);
+      expect(screen.getByRole("heading", { level: 1, name: item.heading })).toBeInTheDocument();
+      view.unmount();
+    }
   });
 });
 

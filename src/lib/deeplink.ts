@@ -1,10 +1,11 @@
+import { isInfoRoute } from "./site";
 import { TOOLS, isToolId, toolByPath } from "./tools";
 
 /**
  * 정적 호스팅 딥링크 처리.
  *
  * - canonical 주소는 `#/currency` 같은 해시 라우트입니다. (GitHub Pages 하위 경로에서도 안전)
- * - 그래도 `/currency` 나 `?tool=currency` 로 들어온 링크를 그대로 열 수 있도록
+ * - 그래도 `/currency`, `/about`, `?tool=currency` 로 들어온 링크를 그대로 열 수 있도록
  *   앱이 뜨는 순간 해시 라우트로 바꿔 줍니다. (Vercel/Netlify rewrite + 404.html 과 함께 동작)
  */
 
@@ -14,7 +15,13 @@ export interface LocationLike {
   hash: string;
 }
 
-/** 들어온 주소에서 도구 라우트를 찾습니다. 이미 해시 라우트면 null. */
+/** 배포 경로를 뺀 마지막 주소 조각이 아는 화면인지 */
+function knownRouteSegment(segment: string): string | null {
+  if (isToolId(segment) || isInfoRoute(segment)) return `/${segment}`;
+  return null;
+}
+
+/** 들어온 주소에서 도구/안내 라우트를 찾습니다. 이미 해시 라우트면 null. */
 export function resolveToolRoute(location: LocationLike): string | null {
   if (location.hash.startsWith("#/")) return null;
 
@@ -23,10 +30,15 @@ export function resolveToolRoute(location: LocationLike): string | null {
   if (queryTool && isToolId(queryTool)) {
     return `/${queryTool}`;
   }
+  const queryPage = params.get("page");
+  if (queryPage && isInfoRoute(queryPage)) {
+    return `/${queryPage}`;
+  }
 
   const path = location.pathname.replace(/\/index\.html$/i, "/").replace(/\/+$/, "");
   const last = path.split("/").filter(Boolean).pop() ?? "";
-  if (isToolId(last)) return `/${last}`;
+  const bySegment = knownRouteSegment(last);
+  if (bySegment) return bySegment;
 
   const matched = toolByPath(path);
   if (matched) return matched.path;
@@ -34,11 +46,11 @@ export function resolveToolRoute(location: LocationLike): string | null {
   return null;
 }
 
-/** 도구 세그먼트를 떼어 낸 배포 기준 경로 (예: /quick-life-tools/) */
+/** 알려진 화면 세그먼트를 떼어 낸 배포 기준 경로 (예: /quick-life-tools/) */
 export function basePathOf(pathname: string): string {
   let path = pathname.replace(/\/index\.html$/i, "/");
   const segments = path.split("/").filter(Boolean);
-  if (segments.length > 0 && isToolId(segments[segments.length - 1])) {
+  if (segments.length > 0 && knownRouteSegment(segments[segments.length - 1])) {
     segments.pop();
   }
   return `/${segments.join("/")}${segments.length > 0 ? "/" : ""}`;
@@ -63,3 +75,4 @@ export function hubHref(): string {
 }
 
 export const TOOL_ROUTES = TOOLS.map((tool) => tool.path);
+export const INFO_PAGE_ROUTES = ["/about", "/privacy", "/contact"];
