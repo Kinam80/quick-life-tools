@@ -65,10 +65,14 @@ describe("사이트 안내 페이지", () => {
     );
   });
 
-  it("문의 안내는 실제로 열 수 있는 창구만 안내한다", () => {
+  it("문의 안내는 실제로 열 수 있는 창구(이메일·이슈)를 안내한다", () => {
     open("#/contact");
     expect(screen.getByRole("heading", { level: 1, name: "문의 안내" })).toBeInTheDocument();
-    const cta = screen.getByRole("link", { name: /문의 남기기/ });
+
+    const mail = screen.getByRole("link", { name: "이메일로 문의하기" });
+    expect(mail).toHaveAttribute("href", "mailto:hancum2@gmail.com");
+
+    const cta = screen.getByRole("link", { name: /공개 이슈 게시판에 남기기/ });
     expect(cta).toHaveAttribute("href", "https://github.com/Kinam80/quick-life-tools/issues");
     expect(cta).toHaveAttribute("target", "_blank");
     expect(screen.getByText(/개인정보를 수집하지 않습니다/)).toBeInTheDocument();

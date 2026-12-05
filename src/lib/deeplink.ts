@@ -75,4 +75,4 @@ export function hubHref(): string {
 }
 
 export const TOOL_ROUTES = TOOLS.map((tool) => tool.path);
-export const INFO_PAGE_ROUTES = ["/about", "/privacy", "/contact"];
+export const INFO_PAGE_ROUTES = ["/about", "/privacy", "/contact", "/stats"];

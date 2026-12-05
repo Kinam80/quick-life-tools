@@ -800,6 +800,131 @@ ol {
   word-break: keep-all;
 }
 
+/* 이용 통계 (/stats) */
+.info-list-numbered {
+  list-style: decimal;
+}
+
+.info-contact-mail {
+  margin-top: -2px;
+  text-align: center;
+  font-size: 15px !important;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.info-contact-mail a {
+  word-break: break-all;
+}
+
+.stat-value {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 34px;
+  font-weight: 850;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+  color: var(--brand-strong);
+}
+
+.stat-value-unit {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.stat-value-muted {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--muted);
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  min-width: 0;
+}
+
+.stat-card-label {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  word-break: keep-all;
+}
+
+.stat-card-value {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  word-break: keep-all;
+}
+
+.stat-card-value-small {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.stat-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.stat-table-caption {
+  padding-bottom: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.stat-table th,
+.stat-table td {
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.stat-table thead th {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.stat-table tbody th {
+  font-weight: 700;
+  color: var(--ink);
+  word-break: keep-all;
+}
+
+.stat-table tbody td {
+  width: 72px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+@media (max-width: 380px) {
+  .stat-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /* 도구 결과 카드의 광고 슬롯은 채워질 때만 그립니다. */
 .ad-slot {
   margin-top: 2px;

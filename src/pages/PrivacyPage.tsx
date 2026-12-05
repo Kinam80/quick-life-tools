@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { SITE_NAME, usePageMeta } from "../lib/seo";
+import { CONTACT_EMAIL } from "../lib/site";
 
 const DESCRIPTION =
   "퀵생활도구 개인정보처리방침. 회원가입 없이 브라우저에서만 계산하며, 브라우저에 저장되는 항목과 환율 API·Google AdSense 같은 외부 서비스 이용, 이용자의 선택 방법을 안내합니다.";
@@ -51,7 +52,15 @@ export default function PrivacyPage() {
             <code>qlt:fx:cache:v1</code> — 마지막으로 받은 환율과 받은 시각 (6시간 동안 재사용,
             오프라인 계산용)
           </li>
+          <li>
+            <code>qlt:stats:v1</code> — 이 브라우저에서 사이트를 연 횟수와 화면별 열람 횟수 (
+            <Link to="/stats">이용 통계</Link> 화면 표시용)
+          </li>
         </ul>
+        <p>
+          이와 함께 방문 카운터의 중복 집계를 막기 위해 브라우저 세션 저장소(sessionStorage)에
+          <code>qlt:counter:session:v1</code> 표시를 남깁니다. 탭을 닫으면 사라집니다.
+        </p>
         <p>
           이 정보는 브라우저 설정의 '사이트 데이터 삭제' 또는 '쿠키 및 사이트 데이터 지우기'로
           언제든 직접 삭제할 수 있습니다. 삭제하면 최근 사용 목록과 즐겨찾기가 초기화되고, 환율은
@@ -71,6 +80,22 @@ export default function PrivacyPage() {
           사이트를 제공하는 호스팅 사업자(예: Vercel, Netlify, GitHub Pages)는 서비스 운영과
           보안을 위해 접속 기록을 남길 수 있습니다. 이는 운영자가 별도로 이용자를 식별하는 데
           사용하지 않습니다.
+        </p>
+        <p>
+          방문 수를 세기 위해 무료 공개 카운터(abacus.jasoncameron.dev)에 접속할 때마다 숫자를
+          올리는 요청을 보냅니다. 이 요청에는 쿠키나 입력값이 포함되지 않고, 해당 서비스에는 일반적인
+          통신 정보(접속 IP·브라우저 종류)만 전달됩니다. 같은 방문이 중복으로 세어지지 않도록
+          브라우저 세션당 한 번만 보냅니다.
+        </p>
+        <p>
+          운영자가 Google Analytics 4 측정 ID를 설정한 경우, 방문자 수·유입 경로·기기 같은 통계를
+          위해 Google Analytics 스크립트가 함께 로드되어 쿠키를 사용할 수 있습니다. 측정 ID가
+          설정되지 않은 동안에는 이 스크립트를 전혀 불러오지 않습니다. 자세한 내용은{" "}
+          <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer noopener">
+            Google 개인정보처리방침
+          </a>
+          을 참고하세요. 브라우저에서 쿠키를 막거나 광고·추적 차단기를 써도 모든 계산 기능은 그대로
+          동작합니다.
         </p>
       </section>
 
@@ -105,9 +130,11 @@ export default function PrivacyPage() {
       <section className="info-section">
         <h2>6. 이용자의 권리와 문의</h2>
         <p>
-          저장된 정보를 확인·삭제하려면 브라우저의 사이트 데이터 삭제 기능을 사용하시면 됩니다.
-          그 밖에 개인정보 처리에 관한 문의, 오류 신고는 <Link to="/contact">문의 안내</Link>의
-          창구로 보내 주세요.
+          저장된 정보를 확인·삭제하려면 브라우저의 사이트 데이터 삭제 기능을 사용하시면 됩니다.{" "}
+          <Link to="/stats">이용 통계</Link> 화면에서도 이 브라우저에 쌓인 기록을 바로 지울 수
+          있습니다. 그 밖에 개인정보 처리에 관한 문의, 오류 신고는{" "}
+          <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a> 또는{" "}
+          <Link to="/contact">문의 안내</Link>의 창구로 보내 주세요.
         </p>
       </section>
 

@@ -9,6 +9,7 @@ export default function SiteFooter() {
         <Link to="/about">사이트 소개</Link>
         <Link to="/contact">문의 안내</Link>
         <Link to="/privacy">개인정보처리방침</Link>
+        <Link to="/stats">이용 통계</Link>
       </nav>
       <p className="site-footer-note">
         {SITE_NAME}는 회원가입·설치 없이 쓰는 무료 생활 계산 도구 6종입니다. 입력한 금액·글·이름은

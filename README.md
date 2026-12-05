@@ -33,12 +33,13 @@
 | 페이지 | 경로 | 내용 |
 | --- | --- | --- |
 | 사이트 소개 | `#/about` | 사이트 목적, 6개 도구 목록, 운영 원칙(가입 없음·브라우저 계산·광고 정책), 운영 방식 |
-| 개인정보처리방침 | `#/privacy` | 수집 항목 없음, localStorage 키 3종 안내, 환율 API·호스팅·Google AdSense 쿠키, 삭제 방법, 시행일 |
-| 문의 안내 | `#/contact` | 실제 문의 창구(GitHub 저장소 이슈), 함께 적어 주면 좋은 정보, 답변 안내, 민감정보 주의 |
+| 개인정보처리방침 | `#/privacy` | 수집 항목 없음, localStorage 키 4종 안내, 환율 API·방문 카운터·GA4·호스팅·Google AdSense 쿠키, 삭제 방법, 시행일 |
+| 문의 안내 | `#/contact` | 문의 이메일(`hancum2@gmail.com`)과 공개 이슈 게시판, 함께 적어 주면 좋은 정보, 답변 안내, 민감정보 주의 |
+| 이용 통계 | `#/stats` | 실제 누적 방문 수(공개 카운터), 이 브라우저의 이용 기록·삭제 버튼, GA4 연결 상태와 켜는 방법 |
 
-> 허위 정보 금지: 사업자등록번호·주소·이메일을 지어내지 않았습니다. 문의 창구는 실제로 열리는
-> 공개 저장소 이슈만 안내합니다. 사업자 정보나 대표 이메일을 표시하려면 배포 전에 실제 값으로
-> 채워 넣어야 합니다(README 아래 '배포 전 확인' 참고).
+> 허위 정보 금지: 사업자등록번호·주소를 지어내지 않았습니다. 문의 이메일은 운영자 주소
+> `hancum2@gmail.com`을 쓰고, 공개 저장소 이슈 창구도 함께 안내합니다. 방문 통계 화면은
+> 집계 서버 응답이 없으면 숫자를 표시하지 않습니다(추정치·예시값으로 채우지 않음).
 
 ## 빠르게 실행하기
 
@@ -61,13 +62,25 @@ npm run preview    # 빌드 결과를 로컬에서 확인
 
 - **Vercel**: 저장소를 연결하면 끝. 루트의 `vercel.json`이 모든 경로를 `index.html`로 rewrite 합니다.
 - **Netlify**: Build command `npm run build`, Publish directory `dist`. `public/_redirects`가 SPA fallback을 처리합니다.
-- **GitHub Pages**: `npm run build` 후 `dist/` 내용을 Pages 브랜치(또는 `gh-pages`)에 올리면 됩니다.
-  하위 경로(`/quick-life-tools/`)에서 새로고침해도 열리도록 `dist/404.html`이 도구·안내 경로를 해시 라우트로 바꿔 줍니다.
+- **GitHub Pages**: 한 줄로 배포합니다.
   ```bash
-  npm run build
-  npx gh-pages -d dist      # gh-pages 패키지를 쓰는 경우
+  npm run deploy:gh-pages     # build → dist/ → gh-pages 브랜치 force push
   ```
-  또는 저장소 Settings → Pages 에서 배포 브랜치를 지정하세요.
+  스크립트는 `scripts/deploy-gh-pages.mjs` 이고, GitHub Actions 워크플로를 쓰지 않습니다
+  (`.github/workflows/` 쓰기 권한이 없는 환경에서도 됨). dist/ 에 `.nojekyll` 을 넣어
+  Jekyll 처리를 끕니다.
+
+  **처음 한 번만** 저장소 Settings → Pages 에서 Source 를 `Deploy from a branch`,
+  Branch 를 `gh-pages` / `/ (root)` 로 지정하세요. CLI 로는:
+  ```bash
+  gh api -X POST repos/Kinam80/quick-life-tools/pages \
+    -f 'source[branch]=gh-pages' -f 'source[path]=/'
+  ```
+  배포 주소: <https://kinam80.github.io/quick-life-tools/>
+
+  하위 경로(`/quick-life-tools/`)에서 새로고침해도 열리도록 `dist/404.html`이 도구·안내 경로를
+  해시 라우트로 바꿔 줍니다. 자산은 상대 경로(`./assets/...`)라 루트·하위 경로 모두에서 동작합니다.
+  절대 경로로 고정해야 할 때만 `VITE_BASE_PATH=/quick-life-tools/ npm run build` 처럼 지정합니다.
 
 ### 라우팅·딥링크
 
@@ -75,7 +88,7 @@ canonical 주소는 해시 라우트입니다: `.../#/currency`, `.../#/about`.
 
 그래도 아래 주소들은 모두 같은 화면으로 들어옵니다.
 
-- `/currency`, `/about`, `/privacy`, `/contact` (Vercel/Netlify rewrite, GitHub Pages 404.html)
+- `/currency`, `/about`, `/privacy`, `/contact`, `/stats` (Vercel/Netlify rewrite, GitHub Pages 404.html)
 - `/?tool=currency`, `/?page=about`
 - `/quick-life-tools/about/` (하위 경로 배포)
 
@@ -90,7 +103,29 @@ canonical 주소는 해시 라우트입니다: `.../#/currency`, `.../#/about`.
 VITE_AD_MODE=                # 빈 값/off(기본) | mock | adsense
 VITE_ADSENSE_CLIENT=         # adsense일 때만: ca-pub-...
 VITE_ADSENSE_SLOT=           # 광고 슬롯 ID
+VITE_GA_MEASUREMENT_ID=      # 비우면 GA4 꺼짐. 예: G-XXXXXXXXXX
+VITE_VISIT_COUNTER_NAMESPACE=kinam80-quick-life-tools   # 비우거나 off 면 카운터 호출 안 함
 ```
+
+### 방문자 통계 (비용 0원)
+
+두 가지가 함께 동작하고, 둘 다 **설정이 없으면 조용히 꺼집니다.**
+
+1. **GA4** (`src/lib/analytics.ts`) — `VITE_GA_MEASUREMENT_ID` 가 있을 때만 `gtag.js` 를 동적으로
+   불러옵니다. HashRouter 라서 자동 page_view 를 끄고(`send_page_view: false`), 라우트가 바뀔 때마다
+   `page_view` 를 직접 보냅니다(`page_path` 는 `/currency` 같은 경로).
+   켜는 방법(1분): [analytics.google.com](https://analytics.google.com) → 관리 → 데이터 스트림 →
+   웹 스트림 추가(주소 `https://kinam80.github.io/quick-life-tools/`) → 측정 ID(`G-...`) 복사 →
+   `.env.local` 에 `VITE_GA_MEASUREMENT_ID=G-...` → `npm run deploy:gh-pages`.
+2. **누적 방문 카운터** (`src/lib/visits.ts`) — 로그인 없이 숫자를 볼 수 있게 무료 공개 카운터
+   [abacus.jasoncameron.dev](https://abacus.jasoncameron.dev) 를 씁니다. 브라우저 세션당 1회만
+   기록해 새로고침으로 숫자가 부풀지 않고, 응답이 없으면 화면에 숫자 대신 안내만 표시합니다.
+   누구나 호출할 수 있는 공개 카운터라 정확도는 참고용이고, 정확한 분석은 GA4를 쓰세요.
+3. **이 브라우저 이용 기록** — `qlt:stats:v1`(localStorage)에 연 횟수·화면별 조회를 남기고
+   `#/stats` 에서 보여 줍니다. 기기 밖으로 나가지 않고, 화면에서 바로 지울 수 있습니다.
+
+> 가짜 방문자 수는 어디에도 없습니다. 집계에 실패하면 `#/stats` 는 "집계 서버에 연결할 수 없음"을
+> 표시합니다.
 
 ### 광고 정책 (`src/lib/adManager.ts`)
 
@@ -159,7 +194,9 @@ src/
   lib/
     tools.ts              # 도구 메타데이터·검색 필터·홈 분류(TOOL_GROUPS)
     toolGuides.ts         # 도구별 안내 블록 문구
-    site.ts               # 안내 페이지 경로·문의 창구 주소
+    site.ts               # 안내 페이지 경로·문의 이메일/이슈 주소·배포 URL
+    analytics.ts          # GA4(gtag) 동적 로드·SPA page_view
+    visits.ts             # 이 브라우저 이용 기록 + 누적 방문 카운터
     units.ts              # 단위 변환 순수 함수
     calc.ts               # 더치페이·퍼센트 계산
     textCount.ts          # 글자/바이트 카운터
@@ -170,13 +207,14 @@ src/
     deeplink.ts           # 경로/쿼리 → 해시 라우트 (도구·안내 페이지)
     seo.ts                # 라우트별 title/description/OG/robots
     adManager.ts          # 광고 모드(off/mock/adsense)·스크립트 로드·collapse
-public/                   # 404.html(GitHub Pages), _redirects(Netlify), robots.txt
+public/                   # 404.html(GitHub Pages), _redirects(Netlify), robots.txt, .nojekyll
+scripts/                  # deploy-gh-pages.mjs (dist → gh-pages 브랜치 배포)
 ```
 
 ## 배포 전 확인 (운영자 체크포인트)
 
 1. **도메인 연결**: OG 태그의 `og:url`·`og:image`는 도메인이 정해진 뒤 절대 주소로 추가하세요. 현재는 넣지 않았습니다(없는 주소를 만들지 않기 위해).
-2. **문의 창구**: `src/lib/site.ts`의 `CONTACT_ISSUES_URL`은 공개 저장소 이슈 주소입니다. 대표 이메일이나 별도 문의 폼을 쓰려면 실제 주소로 바꾸고, 개인정보처리방침의 '문의' 항목도 함께 고치세요.
+2. **문의 창구**: `src/lib/site.ts`의 `CONTACT_EMAIL`(`hancum2@gmail.com`)과 `CONTACT_ISSUES_URL`(공개 저장소 이슈)을 씁니다. 주소가 바뀌면 이 파일만 고치면 문의·개인정보처리방침에 함께 반영됩니다.
 3. **사업자 정보**: 현재 사업자등록번호·상호·주소를 표시하지 않습니다. 표시가 필요하면 실제 정보만 추가하세요.
 4. **AdSense**: 승인 후 `VITE_AD_MODE=adsense`, `VITE_ADSENSE_CLIENT`, `VITE_ADSENSE_SLOT`을 실제 값으로 설정하고 재배포하세요. 승인 전에는 `VITE_AD_MODE`를 비워 두세요.
 5. **검색 등록**: 도메인 확정 후 `robots.txt`에 sitemap을 추가하고 Search Console·네이버 서치어드바이저에 등록하세요.

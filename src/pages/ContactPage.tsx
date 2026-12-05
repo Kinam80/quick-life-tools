@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { SITE_NAME, usePageMeta } from "../lib/seo";
-import { CONTACT_ISSUES_URL, REPO_URL } from "../lib/site";
+import { CONTACT_EMAIL, CONTACT_ISSUES_URL, REPO_URL } from "../lib/site";
 
 const DESCRIPTION =
   "퀵생활도구 문의 안내. 오류 신고, 계산 결과 문의, 광고·제휴 문의를 보낼 수 있는 실제 창구와 함께 적어 주시면 좋은 정보를 안내합니다.";
@@ -22,17 +22,25 @@ export default function ContactPage() {
       <section className="info-section">
         <h2>문의 창구</h2>
         <p>
-          {SITE_NAME}의 소스와 함께 운영되는 공개 이슈 게시판을 문의 창구로 사용합니다. 아래 링크에서
-          'New issue'를 눌러 글을 남겨 주세요. 별도의 이메일 주소나 전화 상담은 운영하지 않습니다.
+          아래 이메일로 보내 주세요. 운영자가 직접 읽고 확인합니다. 다른 사람도 참고할 만한 오류나
+          개선 의견은 공개 이슈 게시판에 남겨 주시면 더 빨리 고쳐집니다.
+        </p>
+        <p className="info-cta-row">
+          <a className="button primary" href={`mailto:${CONTACT_EMAIL}`}>
+            이메일로 문의하기
+          </a>
+        </p>
+        <p className="info-contact-mail">
+          <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
         </p>
         <p className="info-cta-row">
           <a
-            className="button primary"
+            className="button ghost"
             href={CONTACT_ISSUES_URL}
             target="_blank"
             rel="noreferrer noopener"
           >
-            문의 남기기 (GitHub 이슈)
+            공개 이슈 게시판에 남기기
           </a>
         </p>
         <p className="info-small">
@@ -60,8 +68,8 @@ export default function ContactPage() {
       <section className="info-section">
         <h2>답변에 대해</h2>
         <p>
-          개인이 무료로 운영하는 사이트라 답변까지 시간이 걸릴 수 있습니다. 확인한 내용은 이슈
-          게시판에 남기며, 고칠 수 있는 문제는 다음 배포에 반영합니다.
+          개인이 무료로 운영하는 사이트라 답변까지 시간이 걸릴 수 있습니다. 확인한 내용은 이메일로
+          회신하거나 이슈 게시판에 남기며, 고칠 수 있는 문제는 다음 배포에 반영합니다.
         </p>
         <p>
           광고·제휴 문의도 같은 창구로 받습니다. 다만 계산 결과나 화면에 영향을 주는 형태의 광고는
@@ -72,9 +80,10 @@ export default function ContactPage() {
       <section className="info-section">
         <h2>보내기 전에 확인해 주세요</h2>
         <p>
-          이 사이트는 문의 과정에서도 개인정보를 수집하지 않습니다. 이슈 글은 공개되므로 주민등록번호,
-          카드번호, 계좌번호, 비밀번호처럼 민감한 정보는 절대 적지 마세요. 문의에 필요한 최소한의
-          내용만 남겨 주시면 됩니다.
+          이 사이트는 문의 과정에서도 개인정보를 수집하지 않습니다. 이메일로 보낸 내용은
+          운영자에게만 전달되고, 이슈 게시판 글은 공개됩니다. 어느 쪽이든 주민등록번호, 카드번호,
+          계좌번호, 비밀번호처럼 민감한 정보는 절대 적지 마세요. 문의에 필요한 최소한의 내용만
+          남겨 주시면 됩니다.
         </p>
         <p>
           개인정보 처리 방식은 <Link to="/privacy">개인정보처리방침</Link>에서, 사이트 소개는{" "}
