@@ -48,7 +48,7 @@ Node.js 20+ 가 필요합니다. (개발 환경에서는 Node 22로 검증)
 ```bash
 npm install
 npm run dev        # http://127.0.0.1:5173
-npm test           # Vitest 151개 테스트
+npm test           # Vitest 176개 테스트
 npm run build      # tsc --noEmit && vite build → dist/
 npm run preview    # 빌드 결과를 로컬에서 확인
 ```
@@ -76,7 +76,13 @@ npm run preview    # 빌드 결과를 로컬에서 확인
   gh api -X POST repos/Kinam80/quick-life-tools/pages \
     -f 'source[branch]=gh-pages' -f 'source[path]=/'
   ```
-  배포 주소: <https://kinam80.github.io/quick-life-tools/>
+  기본 주소: <https://kinam80.github.io/quick-life-tools/>
+
+  **커스텀 도메인**: <https://tools.hancum.com/>
+  - `public/CNAME` 에 도메인 한 줄이 있고, 빌드하면 `dist/CNAME` 으로 복사돼 `gh-pages` 루트에 올라갑니다.
+    (배포 스크립트가 `dist/CNAME` 이 없으면 중단합니다)
+  - DNS 는 도메인 등록업체에서 **`tools` CNAME → `kinam80.github.io`** 한 줄이면 됩니다.
+  - HTTPS 인증서는 GitHub Pages 가 DNS 확인 후 자동 발급합니다(보통 수 분~수십 분).
 
   하위 경로(`/quick-life-tools/`)에서 새로고침해도 열리도록 `dist/404.html`이 도구·안내 경로를
   해시 라우트로 바꿔 줍니다. 자산은 상대 경로(`./assets/...`)라 루트·하위 경로 모두에서 동작합니다.
@@ -84,8 +90,11 @@ npm run preview    # 빌드 결과를 로컬에서 확인
 
 ### 라우팅·딥링크
 
-canonical 주소는 해시 라우트입니다: `.../#/currency`, `.../#/about`.
+사이트 주소는 **`https://tools.hancum.com`** 이고, canonical 은 `https://tools.hancum.com/currency` 처럼
+각 화면의 **정적 경로**입니다. 앱 내부 이동은 여전히 해시 라우트(`.../#/currency`)를 씁니다.
 
+`npm run build` 끝에 `scripts/prerender-routes.mjs` 가 화면별 정적 HTML(`dist/currency/index.html` 등)과
+`sitemap.xml` 을 만들고, 각 화면의 canonical·og:url 을 자기 주소로 바꿉니다.
 그래도 아래 주소들은 모두 같은 화면으로 들어옵니다.
 
 - `/currency`, `/about`, `/privacy`, `/contact`, `/stats` (Vercel/Netlify rewrite, GitHub Pages 404.html)
@@ -120,7 +129,7 @@ VITE_VISIT_COUNTER_NAMESPACE=kinam80-quick-life-tools   # 비우거나 off 면 �
    불러옵니다. HashRouter 라서 자동 page_view 를 끄고(`send_page_view: false`), 라우트가 바뀔 때마다
    `page_view` 를 직접 보냅니다(`page_path` 는 `/currency` 같은 경로).
    켜는 방법(1분): [analytics.google.com](https://analytics.google.com) → 관리 → 데이터 스트림 →
-   웹 스트림 추가(주소 `https://kinam80.github.io/quick-life-tools/`) → 측정 ID(`G-...`) 복사 →
+   웹 스트림 추가(주소 `https://tools.hancum.com/`) → 측정 ID(`G-...`) 복사 →
    `.env.local` 에 `VITE_GA_MEASUREMENT_ID=G-...` → `npm run deploy:gh-pages`.
 2. **누적 방문 카운터** (`src/lib/visits.ts`) — 로그인 없이 숫자를 볼 수 있게 무료 공개 카운터
    [abacus.jasoncameron.dev](https://abacus.jasoncameron.dev) 를 씁니다. 브라우저 세션당 1회만
@@ -179,7 +188,7 @@ npm test
 - `src/App.test.tsx`: 라우팅, 허브 검색·최근 사용·분류·FAQ, 라우트별 `<title>`/`<meta description>`, 상단 네비·푸터, 다음 도구 추천
 - `src/components/AdSlot.test.tsx`: off(미표시), mock 추천 카드, 애드블록/로드 실패 시 슬롯 collapse
 
-현재: **18개 파일 / 151개 테스트 통과**.
+현재: **22개 파일 / 176개 테스트 통과**.
 
 ## 개인정보
 
@@ -218,7 +227,8 @@ scripts/                  # deploy-gh-pages.mjs (배포), prerender-routes.mjs (
 
 ## 배포 전 확인 (운영자 체크포인트)
 
-1. **도메인 연결**: OG 태그의 `og:url`·`og:image`는 도메인이 정해진 뒤 절대 주소로 추가하세요. 현재는 넣지 않았습니다(없는 주소를 만들지 않기 위해).
+1. **도메인 연결**: `tools.hancum.com` CNAME → `kinam80.github.io` (등록업체 DNS), `public/CNAME` 유지.
+   OG 태그(`og:url`·`og:image`)는 이 도메인 기준 절대 주소로 들어가 있습니다(`public/og-image.png`, 1200×630).
 2. **문의 창구**: `src/lib/site.ts`의 `CONTACT_EMAIL`(`hancum2@gmail.com`)과 `CONTACT_ISSUES_URL`(공개 저장소 이슈)을 씁니다. 주소가 바뀌면 이 파일만 고치면 문의·개인정보처리방침에 함께 반영됩니다.
 3. **사업자 정보**: 현재 사업자등록번호·상호·주소를 표시하지 않습니다. 표시가 필요하면 실제 정보만 추가하세요.
 4. **AdSense**: 승인 후 `VITE_AD_MODE=adsense`, `VITE_ADSENSE_CLIENT`, `VITE_ADSENSE_SLOT`을 실제 값으로 설정하고 재배포하세요. 승인 전에는 `VITE_AD_MODE`를 비워 두세요.

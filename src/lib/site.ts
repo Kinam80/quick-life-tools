@@ -13,5 +13,5 @@ export const REPO_URL = "https://github.com/Kinam80/quick-life-tools";
 /** 운영자 문의 이메일 — 문의 안내·개인정보처리방침에 그대로 표시합니다. */
 export const CONTACT_EMAIL = "hancum2@gmail.com";
 
-/** 공개 배포 주소 (GitHub Pages). 문의·통계 화면에서 안내용으로 씁니다. */
-export const SITE_URL = "https://kinam80.github.io/quick-life-tools/";
+/** 공개 배포 주소 (커스텀 도메인). 문의·통계 화면에서 안내용으로 씁니다. */
+export const SITE_URL = "https://tools.hancum.com/";
