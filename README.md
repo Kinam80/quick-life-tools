@@ -90,7 +90,7 @@ npm run preview    # 빌드 결과를 로컬에서 확인
 
 ### 라우팅·딥링크
 
-사이트 주소는 **`https://tools.hancum.com`** 이고, canonical 은 `https://tools.hancum.com/currency` 처럼
+사이트 주소는 **`https://tools.hancum.com`** 이고, canonical 은 `https://tools.hancum.com/currency/` 처럼
 각 화면의 **정적 경로**입니다. 앱 내부 이동은 여전히 해시 라우트(`.../#/currency`)를 씁니다.
 
 `npm run build` 끝에 `scripts/prerender-routes.mjs` 가 화면별 정적 HTML(`dist/currency/index.html` 등)과

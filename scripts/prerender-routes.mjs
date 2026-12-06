@@ -11,7 +11,8 @@
  *     바꿔 줍니다. (404.html 은 알 수 없는 주소용으로 그대로 남습니다)
  *
  * canonical / og:url
- *   - 각 화면 HTML 의 canonical·og:url 을 자기 주소(예: https://tools.hancum.com/currency)로 바꿉니다.
+ *   - 각 화면 HTML 의 canonical·og:url 을 자기 주소(예: https://tools.hancum.com/currency/)로 바꿉니다.
+ *     GitHub Pages 는 디렉토리 주소를 `/currency/`(끝 슬래시)로 301 리다이렉트하므로 끝 슬래시를 붙입니다.
  *   - 사이트 주소는 커스텀 도메인 `https://tools.hancum.com` 입니다. (public/CNAME 과 같아야 함)
  *
  * 자산 경로
@@ -60,7 +61,7 @@ const OG_URL = /(<meta property="og:url" content=")[^"]*(")/;
 
 /** 화면 하나의 HTML — canonical·og:url 을 그 화면 주소로 바꿉니다. */
 function pageFor(route) {
-  const url = `${SITE_URL}/${route}`;
+  const url = `${SITE_URL}/${route}/`;
   return nested.replace(CANONICAL, `$1${url}$2`).replace(OG_URL, `$1${url}$2`);
 }
 
@@ -79,7 +80,7 @@ const urls = [
   `  <url><loc>${SITE_URL}/</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>1.0</priority></url>`,
   ...SITEMAP_ROUTES.map(
     (route) =>
-      `  <url><loc>${SITE_URL}/${route}</loc><lastmod>${lastmod}</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>`,
+      `  <url><loc>${SITE_URL}/${route}/</loc><lastmod>${lastmod}</lastmod><changefreq>monthly</changefreq><priority>0.8</priority></url>`,
   ),
 ];
 const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
