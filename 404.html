@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <title>퀵생활도구로 이동 중…</title>
+    <script>
+      // GitHub Pages는 하위 경로에서 새로고침/직접 링크를 404로 돌려줍니다.
+      // 이 파일이 그 404를 받아 해시 라우트(#/도구)로 바꿔 줍니다.
+      (function () {
+        var known = [
+          "currency",
+          "unit",
+          "calc",
+          "text-count",
+          "random",
+          "naming",
+          "about",
+          "privacy",
+          "contact",
+          "stats",
+        ];
+        var path = location.pathname.replace(/\/index\.html$/i, "/");
+        var parts = path.split("/").filter(Boolean);
+        var last = parts.length ? parts[parts.length - 1] : "";
+        var isKnown = known.indexOf(last) !== -1;
+        if (isKnown) parts.pop();
+        var base = "/" + parts.join("/") + (parts.length ? "/" : "");
+        var route = isKnown ? last : "";
+        location.replace(base + (location.search || "") + "#/" + route);
+      })();
+    </script>
+  </head>
+  <body>
+    <p>잠시만 기다려 주세요. <a href="./">퀵생활도구 홈으로</a></p>
+  </body>
+</html>
