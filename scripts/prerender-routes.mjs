@@ -47,6 +47,77 @@ const ROUTES = [
 /** sitemap 에 넣을 화면 — 개인용 이용 통계(stats)는 검색 노출 대상이 아니라 제외합니다. */
 const SITEMAP_ROUTES = ROUTES.filter((route) => route !== "stats");
 
+/**
+ * 화면별 정적 HTML 제목·설명 — 앱이 뜨기 전 검색엔진·미리보기 봇이 읽는 값입니다.
+ * src/lib/tools.ts·src/pages/* 의 usePageMeta 문구와 맞춥니다.
+ */
+const ROUTE_META = {
+  currency: {
+    title: "환율·해외직구 감각 계산기 · 퀵생활도구",
+    description:
+      "미국 달러·일본 엔·유로·위안을 비롯한 18개 통화를 어떤 조합으로든 자유롭게 바꿔 계산하세요. 실시간 환율을 불러오고, 미국 $200·기타 국가 $150 관세 면세 한도도 함께 확인합니다.",
+  },
+  unit: {
+    title: "생활 단위 변환기 · 퀵생활도구",
+    description:
+      "평↔㎡, 인치↔cm, 피트·마일↔m·km, 온스·파운드↔g·kg, 화씨↔섭씨를 입력하는 즉시 양방향 변환합니다. 10평·24평·55인치 같은 생활 프리셋과 원클릭 복사까지.",
+  },
+  calc: {
+    title: "모임 정산·더치페이 & 퍼센트 계산기 · 퀵생활도구",
+    description:
+      "모임 총액과 인원을 넣으면 1인당 금액·나머지를 정리하고 카카오톡에 붙여넣을 정산 문구를 만들어 줍니다. 퍼센트 계산(값의 %·할인가·증감률)도 한 화면에.",
+  },
+  "text-count": {
+    title: "글자 수·바이트 세기 · 퀵생활도구",
+    description:
+      "붙여넣은 글의 공백 포함·제외 글자 수, UTF-8/EUC-KR 바이트, 줄·문단 수를 동시에 보여 줍니다. 자소서·이력서 글자 제한 확인에 바로 사용하세요.",
+  },
+  random: {
+    title: "랜덤 뽑기·순서 정하기 · 퀵생활도구",
+    description:
+      "메뉴·항목을 넣고 원하는 인원만큼 뽑으세요. 룰렛처럼 돌아가는 애니메이션, 이전 당첨자 제외 재뽑기, 참가자 전원 순서 섞기까지 무료로.",
+  },
+  naming: {
+    title: "이름·닉네임·팀명 조합기 · 퀵생활도구",
+    description:
+      "게임 닉네임·모임/팀명·브랜드/채널명·캐릭터 이름을 분위기와 글자 수에 맞춰 10개씩 추천합니다. 마음에 드는 후보는 즐겨찾기하고 원클릭 복사하세요.",
+  },
+  about: {
+    title: "사이트 소개 · 퀵생활도구",
+    description:
+      "퀵생활도구는 로그인·설치 없이 쓰는 무료 생활 계산 도구 6종입니다. 무엇을 하는 사이트인지, 어떤 원칙으로 만들고 운영하는지 안내합니다.",
+  },
+  privacy: {
+    title: "개인정보처리방침 · 퀵생활도구",
+    description:
+      "퀵생활도구 개인정보처리방침. 회원가입 없이 브라우저에서만 계산하며, 브라우저에 저장되는 항목과 외부 서비스 이용, 이용자의 선택 방법을 안내합니다.",
+  },
+  contact: {
+    title: "문의 안내 · 퀵생활도구",
+    description:
+      "퀵생활도구 문의 안내. 오류 신고, 계산 결과 문의, 광고·제휴 문의를 보낼 수 있는 실제 창구와 함께 적어 주시면 좋은 정보를 안내합니다.",
+  },
+  stats: {
+    title: "이용 통계 · 퀵생활도구",
+    description: "퀵생활도구 이용 통계 — 방문자 수와 인기 도구를 확인합니다.",
+  },
+};
+
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+function replaceMeta(html, selector, attr, key, value) {
+  const escaped = escapeHtml(value);
+  const re = new RegExp(`<meta\\s+${attr}="${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\s+content="[^"]*"\\s*/?>`);
+  if (!re.test(html)) return html;
+  return html.replace(re, `<meta ${attr}="${key}" content="${escaped}" />`);
+}
+
 const indexPath = join(DIST, "index.html");
 if (!existsSync(indexPath)) {
   console.error("❌ dist/index.html 이 없습니다. 먼저 vite build 를 실행하세요.");
@@ -59,10 +130,24 @@ const nested = html.replaceAll('"./assets/', '"../assets/').replaceAll("'./asset
 const CANONICAL = /(<link rel="canonical" href=")[^"]*(")/;
 const OG_URL = /(<meta property="og:url" content=")[^"]*(")/;
 
-/** 화면 하나의 HTML — canonical·og:url 을 그 화면 주소로 바꿉니다. */
+/** 화면 하나의 HTML — canonical·og:url 과 화면별 제목·설명을 그 화면에 맞춥니다. */
 function pageFor(route) {
   const url = `${SITE_URL}/${route}/`;
-  return nested.replace(CANONICAL, `$1${url}$2`).replace(OG_URL, `$1${url}$2`);
+  let html = nested.replace(CANONICAL, `$1${url}$2`).replace(OG_URL, `$1${url}$2`);
+  const meta = ROUTE_META[route];
+  if (!meta) return html;
+  const title = escapeHtml(meta.title);
+  const description = escapeHtml(meta.description);
+  html = html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
+  html = replaceMeta(html, "meta", "name", "description", description);
+  html = replaceMeta(html, "meta", "property", "og:title", title);
+  html = replaceMeta(html, "meta", "property", "og:description", description);
+  html = replaceMeta(html, "meta", "name", "twitter:title", title);
+  html = replaceMeta(html, "meta", "name", "twitter:description", description);
+  if (route === "stats") {
+    html = replaceMeta(html, "meta", "name", "robots", "noindex, follow");
+  }
+  return html;
 }
 
 let made = 0;

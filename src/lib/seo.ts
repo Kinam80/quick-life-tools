@@ -9,9 +9,10 @@ export interface PageMeta {
 }
 
 export const SITE_NAME = "퀵생활도구";
-export const SITE_TITLE = "퀵생활도구 · 3초 생활 계산기 6종";
+export const SITE_TITLE =
+  "3초 생활 계산기 — 환율·단위·더치페이·글자수 무료 즉시 계산 | 퀵생활도구";
 export const SITE_DESCRIPTION =
-  "로그인·설치 없이 3초 만에 끝내는 생활 유틸 6종. 환율·해외직구, 평수·인치·온스 단위 변환, 더치페이 정산, 글자 수·바이트, 랜덤 뽑기, 닉네임 작명을 한 화면에서 바로 계산하세요.";
+  "로그인·설치 없이 3초 만에 끝내는 무료 생활 계산기. 환율·해외직구, 평수·인치 단위 변환, 더치페이 정산, 글자 수·바이트 세기, 랜덤 뽑기, 닉네임 작명을 한 화면에서 바로 계산하세요.";
 
 export function toolPageMeta(toolTitle: string, description: string): PageMeta {
   return { title: `${toolTitle} · ${SITE_NAME}`, description };
@@ -37,7 +38,8 @@ export function applyPageMeta(meta: PageMeta): void {
   setMeta('meta[property="og:type"]', "property", "og:type", "website");
   setMeta('meta[property="og:site_name"]', "property", "og:site_name", SITE_NAME);
   setMeta('meta[property="og:locale"]', "property", "og:locale", "ko_KR");
-  setMeta('meta[name="twitter:card"]', "name", "twitter:card", "summary");
+  setMeta('meta[name="twitter:card"]', "name", "twitter:card", "summary_large_image");
+  setMeta('meta[name="twitter:image"]', "name", "twitter:image", "https://tools.hancum.com/og-image.png");
   setMeta('meta[name="twitter:title"]', "name", "twitter:title", meta.title);
   setMeta('meta[name="twitter:description"]', "name", "twitter:description", meta.description);
 
