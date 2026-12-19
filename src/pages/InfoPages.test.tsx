@@ -10,8 +10,9 @@ function open(route: string) {
 }
 
 describe("도구 안내 블록", () => {
-  it("6개 도구 화면 모두 무엇인지·이용법·기준을 설명한다", () => {
+  it("7개 도구 화면 모두 무엇인지·이용법·기준을 설명한다", () => {
     const routes: { hash: string; guide: keyof typeof TOOL_GUIDES }[] = [
+      { hash: "#/calculator", guide: "calculator" },
       { hash: "#/currency", guide: "currency" },
       { hash: "#/unit", guide: "unit" },
       { hash: "#/calc", guide: "calc" },
@@ -36,7 +37,7 @@ describe("도구 안내 블록", () => {
 });
 
 describe("사이트 안내 페이지", () => {
-  it("사이트 소개는 6개 도구와 운영 원칙을 설명한다", () => {
+  it("사이트 소개는 7개 도구와 운영 원칙을 설명한다", () => {
     open("#/about");
     expect(document.title).toContain("사이트 소개");
     expect(screen.getByRole("heading", { level: 1, name: "퀵생활도구" })).toBeInTheDocument();

@@ -12,7 +12,7 @@ export default function SiteFooter() {
         <Link to="/stats">이용 통계</Link>
       </nav>
       <p className="site-footer-note">
-        {SITE_NAME}는 회원가입·설치 없이 쓰는 무료 생활 계산 도구 6종입니다. 입력한 금액·글·이름은
+        {SITE_NAME}는 회원가입·설치 없이 쓰는 무료 생활 계산 도구 7종입니다. 입력한 금액·글·이름은
         서버로 보내지 않고 브라우저에서만 계산합니다.
       </p>
       <p className="site-footer-note">

@@ -27,7 +27,7 @@ const TIPS = [
 const FAQ = [
   {
     q: "회원가입이나 로그인이 필요한가요?",
-    a: "아니요. 6가지 도구 모두 가입 없이 바로 쓸 수 있고, 모든 기능이 무료입니다.",
+    a: "아니요. 7가지 도구 모두 가입 없이 바로 쓸 수 있고, 모든 기능이 무료입니다.",
   },
   {
     q: "입력한 금액이나 글이 저장되거나 전송되나요?",
@@ -78,7 +78,7 @@ export default function HubPage() {
   return (
     <div className="page hub">
       <header className="hub-header">
-        <p className="hub-eyebrow">생활 유틸 6종</p>
+        <p className="hub-eyebrow">생활 유틸 7종</p>
         <h1 className="brand-name">퀵생활도구</h1>
         <p className="brand-sub">로그인·설치 없이, 3초면 끝</p>
       </header>
@@ -124,7 +124,7 @@ export default function HubPage() {
       ) : null}
 
       {searching ? (
-        <section aria-label="생활 도구 6종" aria-live="polite">
+        <section aria-label="생활 도구 7종" aria-live="polite">
           <div className="section-head">
             <h2>검색 결과 {results.length}개</h2>
           </div>

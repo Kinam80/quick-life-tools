@@ -12,7 +12,7 @@ export const SITE_NAME = "퀵생활도구";
 export const SITE_TITLE =
   "3초 생활 계산기 — 환율·단위·더치페이·글자수 무료 즉시 계산 | 퀵생활도구";
 export const SITE_DESCRIPTION =
-  "로그인·설치 없이 3초 만에 끝내는 무료 생활 계산기. 환율·해외직구, 평수·인치 단위 변환, 더치페이 정산, 글자 수·바이트 세기, 랜덤 뽑기, 닉네임 작명을 한 화면에서 바로 계산하세요.";
+  "로그인·설치 없이 3초 만에 끝내는 무료 생활 계산기. 간단 사칙연산 계산기, 환율·해외직구, 평수·인치 단위 변환, 더치페이 정산, 글자 수·바이트 세기, 랜덤 뽑기, 닉네임 작명을 한 화면에서 바로 계산하세요.";
 
 export function toolPageMeta(toolTitle: string, description: string): PageMeta {
   return { title: `${toolTitle} · ${SITE_NAME}`, description };

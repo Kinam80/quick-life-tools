@@ -15,6 +15,15 @@ recordOpen();
 // 누적 방문 카운터는 브라우저 세션마다 1회만. 실패해도 앱 동작에는 영향이 없습니다.
 void hitVisitOncePerSession();
 
+// PWA: 날씨 알림용 서비스 워커 등록 (실패해도 앱 동작에는 영향이 없습니다)
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
+      /* 서비스 워커를 붙이지 못해도 사이트는 그대로 동작 */
+    });
+  });
+}
+
 const container = document.getElementById("root");
 if (!container) {
   throw new Error("root element not found");

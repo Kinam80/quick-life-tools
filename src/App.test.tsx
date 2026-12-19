@@ -14,12 +14,12 @@ describe("메인 허브", () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
   });
 
-  it("6개 도구 카드와 브랜드를 보여 준다", () => {
+  it("7개 도구 카드와 브랜드를 보여 준다", () => {
     open("#/");
     expect(screen.getByRole("heading", { name: "퀵생활도구" })).toBeInTheDocument();
-    expect(screen.getAllByTestId(/^tool-card-/)).toHaveLength(6);
+    expect(screen.getAllByTestId(/^tool-card-/)).toHaveLength(7);
     expect(screen.getByText("로그인·설치 없이, 3초면 끝")).toBeInTheDocument();
-    expect(screen.getAllByText("3초 해결", { selector: ".tool-card-badge" })).toHaveLength(6);
+    expect(screen.getAllByText("3초 해결", { selector: ".tool-card-badge" })).toHaveLength(7);
     expect(document.title).toContain("퀵생활도구");
   });
 
@@ -39,7 +39,7 @@ describe("메인 허브", () => {
     expect(screen.getByText(/에 맞는 도구가 없어요/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "전체 도구 보기" }));
-    expect(screen.getAllByTestId(/^tool-card-/)).toHaveLength(6);
+    expect(screen.getAllByTestId(/^tool-card-/)).toHaveLength(7);
   });
 
   it("최근 사용한 도구를 최대 3개까지 보여 준다", () => {
@@ -108,6 +108,7 @@ describe("라우팅과 SEO", () => {
 
   it("도구 경로마다 제목·설명·도구 화면을 바꾼다", async () => {
     const cases: { hash: string; title: string; heading: string }[] = [
+      { hash: "#/calculator", title: "간단 계산기", heading: "계산기" },
       { hash: "#/unit", title: "생활 단위 변환기", heading: "단위 변환" },
       { hash: "#/calc", title: "모임 정산", heading: "정산·퍼센트" },
       { hash: "#/text-count", title: "글자 수", heading: "글자 수" },

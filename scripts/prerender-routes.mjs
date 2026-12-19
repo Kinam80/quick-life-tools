@@ -32,6 +32,7 @@ const SITE_URL = "https://tools.hancum.com";
 
 /** src/lib/tools.ts 의 도구 경로 + src/lib/site.ts 의 안내 페이지 경로와 같아야 합니다. */
 const ROUTES = [
+  "calculator",
   "currency",
   "unit",
   "calc",
@@ -52,6 +53,11 @@ const SITEMAP_ROUTES = ROUTES.filter((route) => route !== "stats");
  * src/lib/tools.ts·src/pages/* 의 usePageMeta 문구와 맞춥니다.
  */
 const ROUTE_META = {
+  calculator: {
+    title: "간단 계산기 — 사칙연산 · 퀵생활도구",
+    description:
+      "로그인 없이 바로 쓰는 기본 사칙연산 계산기. 더하기·빼기·곱하기·나누기, 소수점, 부호 바꾸기, 퍼센트를 숫자 키패드로 계산하세요.",
+  },
   currency: {
     title: "환율·해외직구 감각 계산기 · 퀵생활도구",
     description:
@@ -85,7 +91,7 @@ const ROUTE_META = {
   about: {
     title: "사이트 소개 · 퀵생활도구",
     description:
-      "퀵생활도구는 로그인·설치 없이 쓰는 무료 생활 계산 도구 6종입니다. 무엇을 하는 사이트인지, 어떤 원칙으로 만들고 운영하는지 안내합니다.",
+      "퀵생활도구는 로그인·설치 없이 쓰는 무료 생활 계산 도구 7종입니다. 무엇을 하는 사이트인지, 어떤 원칙으로 만들고 운영하는지 안내합니다.",
   },
   privacy: {
     title: "개인정보처리방침 · 퀵생활도구",
@@ -125,7 +131,11 @@ if (!existsSync(indexPath)) {
 }
 
 const html = readFileSync(indexPath, "utf8");
-const nested = html.replaceAll('"./assets/', '"../assets/').replaceAll("'./assets/", "'../assets/");
+const nested = html
+  .replaceAll('"./assets/', '"../assets/')
+  .replaceAll("'./assets/", "'../assets/")
+  // 매니페스트는 도메인 루트 고정 주소 — 하위 화면(/calculator/ 등)에서도 같은 파일을 가리키게 합니다.
+  .replaceAll('href="./manifest.json"', 'href="/manifest.json"');
 
 const CANONICAL = /(<link rel="canonical" href=")[^"]*(")/;
 const OG_URL = /(<meta property="og:url" content=")[^"]*(")/;

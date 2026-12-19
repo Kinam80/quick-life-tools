@@ -3,10 +3,18 @@ import { basePathOf, normalizeDeepLink, resolveToolRoute } from "../lib/deeplink
 import { filterTools, isToolId, toolByPath } from "../lib/tools";
 
 describe("도구 카탈로그", () => {
-  it("6개 도구의 경로가 모두 다르다", () => {
+  it("7개 도구의 경로가 모두 다르다", () => {
     const paths = filterTools("").map((tool) => tool.path);
-    expect(paths).toEqual(["/currency", "/unit", "/calc", "/text-count", "/random", "/naming"]);
-    expect(new Set(paths).size).toBe(6);
+    expect(paths).toEqual([
+      "/calculator",
+      "/currency",
+      "/unit",
+      "/calc",
+      "/text-count",
+      "/random",
+      "/naming",
+    ]);
+    expect(new Set(paths).size).toBe(7);
   });
 
   it("검색어로 즉시 필터링한다", () => {
@@ -17,14 +25,17 @@ describe("도구 카탈로그", () => {
     expect(filterTools("자소서").map((tool) => tool.id)).toEqual(["text-count"]);
     expect(filterTools("제비뽑기").map((tool) => tool.id)).toEqual(["random"]);
     expect(filterTools("닉네임").map((tool) => tool.id)).toEqual(["naming"]);
-    expect(filterTools("  ")).toHaveLength(6);
+    expect(filterTools("사칙연산").map((tool) => tool.id)).toEqual(["calculator"]);
+    expect(filterTools("  ")).toHaveLength(7);
     expect(filterTools("없는도구")).toHaveLength(0);
   });
 
   it("id/경로 조회", () => {
     expect(isToolId("calc")).toBe(true);
+    expect(isToolId("calculator")).toBe(true);
     expect(isToolId("nope")).toBe(false);
     expect(toolByPath("/unit/")?.id).toBe("unit");
+    expect(toolByPath("/calculator")?.id).toBe("calculator");
     expect(toolByPath("/nope")).toBeUndefined();
   });
 });

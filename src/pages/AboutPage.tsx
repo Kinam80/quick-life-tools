@@ -3,7 +3,7 @@ import { SITE_NAME, SITE_TITLE, usePageMeta } from "../lib/seo";
 import { TOOLS } from "../lib/tools";
 
 const DESCRIPTION =
-  "퀵생활도구는 로그인·설치 없이 쓰는 무료 생활 계산 도구 6종입니다. 무엇을 하는 사이트인지, 어떤 원칙으로 만들고 운영하는지 안내합니다.";
+  "퀵생활도구는 로그인·설치 없이 쓰는 무료 생활 계산 도구 7종입니다. 무엇을 하는 사이트인지, 어떤 원칙으로 만들고 운영하는지 안내합니다.";
 
 export default function AboutPage() {
   usePageMeta({ title: `사이트 소개 · ${SITE_NAME}`, description: DESCRIPTION });
@@ -22,8 +22,9 @@ export default function AboutPage() {
       <section className="info-section">
         <h2>무엇을 할 수 있나요?</h2>
         <p>
-          환율·해외직구 금액, 평수와 인치 같은 단위, 모임 회비 정산과 퍼센트, 글자 수와 바이트,
-          메뉴·당첨자 뽑기, 닉네임·팀명 후보까지 여섯 가지 도구를 한 사이트에 모았습니다. 검색창에
+          간단한 사칙연산 계산기, 환율·해외직구 금액, 평수와 인치 같은 단위, 모임 회비 정산과
+          퍼센트, 글자 수와 바이트, 메뉴·당첨자 뽑기, 닉네임·팀명 후보까지 일곱 가지 도구를 한
+          사이트에 모았습니다. 검색창에
           '환율', '평수', '더치페이'처럼 상황을 적으면 필요한 도구를 바로 찾을 수 있습니다.
         </p>
         <ul className="info-tool-list">

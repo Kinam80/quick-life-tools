@@ -12,6 +12,15 @@ export default defineConfig({
   plugins: [react()],
   server: { host: "127.0.0.1" },
   preview: { host: "127.0.0.1" },
+  build: {
+    rollupOptions: {
+      output: {
+        // 동적으로만 불러오는 화면 조각은 파일 이름에도 힌트가 남지 않게 해시만 씁니다.
+        chunkFileNames: "assets/[hash].js",
+        assetFileNames: "assets/[hash][extname]",
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     globals: true,

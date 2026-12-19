@@ -5,6 +5,7 @@ import { trackPageView } from "./lib/analytics";
 import { recordRoute } from "./lib/visits";
 import AboutPage from "./pages/AboutPage";
 import CalcPage from "./pages/CalcPage";
+import CalculatorPage from "./pages/CalculatorPage";
 import ContactPage from "./pages/ContactPage";
 import CurrencyPage from "./pages/CurrencyPage";
 import HubPage from "./pages/HubPage";
@@ -52,6 +53,7 @@ export default function App() {
       <Routes>
         <Route element={<SiteLayout />}>
           <Route path="/" element={<HubPage />} />
+          <Route path="/calculator" element={<CalculatorPage />} />
           <Route path="/currency" element={<CurrencyPage />} />
           <Route path="/unit" element={<UnitPage />} />
           <Route path="/calc" element={<CalcPage />} />

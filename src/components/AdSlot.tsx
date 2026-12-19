@@ -13,6 +13,7 @@ export interface AdSlotProps {
 
 const MOCK_COPY: Record<ToolId | "hub", { title: string; text: string; target: ToolId }> = {
   hub: { title: "메뉴 고민 끝", text: "점심 메뉴, 랜덤으로 3초 만에 정하기", target: "random" },
+  calculator: { title: "나눠 내야 한다면", text: "더치페이 정산 문구까지 한 번에", target: "calc" },
   currency: { title: "이거 나눠야 한다면", text: "더치페이 정산 문구까지 한 번에", target: "calc" },
   unit: { title: "해외직구 전에", text: "관세 면세 한도까지 같이 확인하기", target: "currency" },
   calc: { title: "무엇을 먹을지 고민될 때", text: "메뉴 뽑기로 바로 정하기", target: "random" },

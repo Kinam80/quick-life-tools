@@ -1,5 +1,12 @@
 /** 도구 식별자 — 라우트/최근 사용/즐겨찾기 키로 함께 씁니다. */
-export type ToolId = "currency" | "unit" | "calc" | "text-count" | "random" | "naming";
+export type ToolId =
+  | "calculator"
+  | "currency"
+  | "unit"
+  | "calc"
+  | "text-count"
+  | "random"
+  | "naming";
 
 export interface ToolMeta {
   id: ToolId;
@@ -21,6 +28,30 @@ export interface ToolMeta {
 }
 
 export const TOOLS: ToolMeta[] = [
+  {
+    id: "calculator",
+    path: "/calculator",
+    icon: "🧮",
+    title: "간단 계산기 — 사칙연산",
+    shortTitle: "계산기",
+    tagline: "더하기·빼기·곱하기·나누기와 퍼센트까지, 3초에 끝내는 기본 계산기",
+    keywords: [
+      "계산기",
+      "계산",
+      "사칙연산",
+      "더하기",
+      "빼기",
+      "곱하기",
+      "나누기",
+      "퍼센트",
+      "calc",
+      "calculator",
+    ],
+    description:
+      "로그인 없이 바로 쓰는 기본 사칙연산 계산기입니다. 숫자 키패드로 더하기·빼기·곱하기·나누기, 소수점, 부호 바꾸기, 퍼센트를 계산하고 C 로 처음부터 다시 시작할 수 있습니다. 모든 계산은 브라우저 안에서만 이루어집니다.",
+    next: { id: "calc", label: "모임 정산으로 나누기" },
+    accent: "#0ea5a4",
+  },
   {
     id: "currency",
     path: "/currency",
@@ -216,8 +247,8 @@ export const TOOL_GROUPS: ToolGroup[] = [
   {
     id: "money",
     title: "금융·계산",
-    note: "환율과 정산, 돈 계산을 실수 없이",
-    tools: ["currency", "calc"],
+    note: "계산기와 환율, 정산을 실수 없이",
+    tools: ["calculator", "currency", "calc"],
   },
   {
     id: "convert",

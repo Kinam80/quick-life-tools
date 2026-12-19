@@ -2223,3 +2223,106 @@ ol {
     transition-duration: 0.001ms !important;
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * 계산기 (/calculator)
+ * ------------------------------------------------------------------ */
+.calc-panel {
+  gap: 12px;
+}
+
+.calc-display {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  min-height: 108px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-soft);
+  overflow: hidden;
+}
+
+.calc-expression {
+  min-height: 20px;
+  color: var(--muted);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.calc-value {
+  max-width: 100%;
+  color: var(--ink);
+  font-size: 42px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.calc-value::-webkit-scrollbar {
+  display: none;
+}
+
+.calc-error {
+  margin: 0;
+  color: var(--warn);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.calc-keypad {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.calc-key {
+  min-height: 58px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 700;
+  box-shadow: var(--shadow-soft);
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.calc-key:active {
+  transform: scale(0.96);
+  background: var(--surface-soft);
+}
+
+.calc-key-fn {
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: 18px;
+}
+
+.calc-key-op {
+  border-color: transparent;
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+  font-size: 24px;
+}
+
+.calc-key-eq {
+  border-color: transparent;
+  background: linear-gradient(145deg, var(--brand), var(--brand-strong));
+  color: #fff;
+  font-size: 24px;
+}
+
+.calc-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+  word-break: keep-all;
+}
