@@ -6,12 +6,14 @@ import {
   deleteRoom,
   fetchMessages,
   joinRoom,
+  listRooms,
   newClientId,
   postMessage,
   secretWsUrl,
   subscribeToPush,
   type OpaqueMessage,
   type RoomInfo,
+  type RoomSummary,
 } from "./api";
 import { decryptMessage, deriveRoomKeys, encryptMessage, type RoomKeys } from "./crypto";
 
@@ -19,6 +21,36 @@ const ROOM_ID_PATTERN = /^[가-힣A-Za-z0-9_.-]{1,24}$/;
 const NICKNAME_MAX = 20;
 const MESSAGE_MAX = 500;
 const DEFAULT_SIGNAL = "..";
+/** 별칭을 입력하지 않아도 막히지 않도록 기본으로 쓰는 이름 */
+const DEFAULT_NICKNAME = "게스트";
+/** 직전에 사용한 별칭 — 다음 입장 때 자동으로 채워 화면을 단순하게 유지합니다. */
+const NICKNAME_STORAGE_KEY = "garden:last-nickname";
+
+function loadSavedNickname(): string {
+  try {
+    return (window.localStorage.getItem(NICKNAME_STORAGE_KEY) || "").trim().slice(0, NICKNAME_MAX);
+  } catch {
+    return "";
+  }
+}
+
+function saveNickname(value: string): void {
+  const cleaned = value.trim().slice(0, NICKNAME_MAX);
+  if (!cleaned) return;
+  try {
+    window.localStorage.setItem(NICKNAME_STORAGE_KEY, cleaned);
+  } catch {
+    /* 저장소를 쓸 수 없으면 이번 대화에서만 씁니다 */
+  }
+}
+
+function roomSummaryMeta(room: RoomSummary): string {
+  if (!room.expires_at) return "직접 폭파할 때까지";
+  const date = new Date(room.expires_at * 1000);
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${date.getMonth() + 1}/${date.getDate()} ${hh}:${mm}까지`;
+}
 
 interface OverlayProps {
   onClose: () => void;
@@ -95,12 +127,19 @@ export default function Overlay({ onClose }: OverlayProps) {
   const [newPassword, setNewPassword] = useState("");
   const [signal, setSignal] = useState(DEFAULT_SIGNAL);
   const [autoDelete, setAutoDelete] = useState(true);
-  const [newNickname, setNewNickname] = useState("");
+  const [newNickname, setNewNickname] = useState(() => loadSavedNickname());
 
-  // 방 입장
+  // 방 입장 — 활성 방 목록에서 방을 누르면 비밀번호만 넣고 바로 들어갑니다.
   const [joinRoomId, setJoinRoomId] = useState("");
   const [joinPassword, setJoinPassword] = useState("");
-  const [joinNickname, setJoinNickname] = useState("");
+  const [joinNickname, setJoinNickname] = useState(() => loadSavedNickname());
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [roomsStatus, setRoomsStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [manualRoom, setManualRoom] = useState(false);
+  const [pickTick, setPickTick] = useState(0);
+  const passwordRef = useRef<HTMLInputElement | null>(null);
+  const modeTouchedRef = useRef(false);
+  const autoSwitchedRef = useRef(false);
 
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -204,6 +243,52 @@ export default function Overlay({ onClose }: OverlayProps) {
       sessionRef.current = null;
     };
   }, []);
+
+  /** 활성 방 목록(이름·시각만)을 불러옵니다. 마음이 바뀌어 목록이 있으면 입장 탭을 먼저 보여 줍니다. */
+  const refreshRooms = useCallback(async (options?: { silent?: boolean }) => {
+    if (!options?.silent) setRoomsStatus("loading");
+    try {
+      const response = await listRooms();
+      setRooms(response.rooms);
+      setRoomsStatus("ready");
+      if (!autoSwitchedRef.current && !modeTouchedRef.current && response.rooms.length > 0) {
+        autoSwitchedRef.current = true;
+        setMode("join");
+      }
+    } catch {
+      setRoomsStatus((previous) => (previous === "ready" ? "ready" : "error"));
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshRooms();
+  }, [refreshRooms]);
+
+  // 방 입장 탭을 볼 때마다 목록을 조용히 새로고침(다른 기기에서 만든 방·폭파 반영)
+  useEffect(() => {
+    if (mode !== "join" || session) return;
+    void refreshRooms({ silent: true });
+  }, [mode, session, refreshRooms]);
+
+  // 방 목록에서 사라진 방(폭파·자동 만료)을 골라 둔 채로 두지 않습니다.
+  // (목록이 비었거나 직접 입력 중일 때는 칩을 쓰지 않으므로 건드리지 않습니다.)
+  useEffect(() => {
+    if (roomsStatus !== "ready" || rooms.length === 0 || manualRoom || !joinRoomId) return;
+    if (!rooms.some((room) => room.room_id === joinRoomId)) setJoinRoomId("");
+  }, [rooms, roomsStatus, manualRoom, joinRoomId]);
+
+  // 방을 누르면 바로 비밀번호 칸으로 포커스 — 방 클릭 → 비밀번호 → 입장
+  useEffect(() => {
+    if (pickTick === 0) return;
+    passwordRef.current?.focus();
+  }, [pickTick]);
+
+  const handlePickRoom = (roomId: string) => {
+    setJoinRoomId(roomId);
+    setManualRoom(false);
+    setFormError("");
+    setPickTick((tick) => tick + 1);
+  };
 
   const appendMessage = useCallback((message: ChatMessage) => {
     setMessages((previous) => {
@@ -325,17 +410,14 @@ export default function Overlay({ onClose }: OverlayProps) {
     if (busy) return;
     const roomId = newRoomId.trim();
     const password = newPassword;
-    const nickname = newNickname.trim();
+    // 별칭을 따로 입력하지 않아도 지난번 별칭(없으면 기본 별칭)으로 막힘없이 들어갑니다.
+    const nickname = newNickname.trim() || loadSavedNickname() || DEFAULT_NICKNAME;
     if (!ROOM_ID_PATTERN.test(roomId)) {
       setFormError("방 이름은 한글·영문·숫자와 _ . - 로 1~24자까지 입력해 주세요.");
       return;
     }
     if (!password) {
       setFormError("비밀번호를 입력해 주세요.");
-      return;
-    }
-    if (!nickname) {
-      setFormError("사용할 별칭(닉네임)을 입력해 주세요.");
       return;
     }
     setBusy(true);
@@ -348,6 +430,8 @@ export default function Overlay({ onClose }: OverlayProps) {
         signal: signal.trim() || DEFAULT_SIGNAL,
         ttlHours: autoDelete ? 24 : 0,
       });
+      saveNickname(nickname);
+      setNewNickname(nickname);
       await enterRoom(response.room, keys, nickname.slice(0, NICKNAME_MAX));
     } catch (error) {
       setFormError(error instanceof SecretApiError ? error.detail : "방을 만들지 못했어요.");
@@ -361,17 +445,18 @@ export default function Overlay({ onClose }: OverlayProps) {
     if (busy) return;
     const roomId = joinRoomId.trim();
     const password = joinPassword;
-    const nickname = joinNickname.trim();
+    // 별칭 입력란을 건드리지 않았어도 지난번 별칭(없으면 기본 별칭)으로 막힘없이 입장합니다.
+    const nickname = joinNickname.trim() || loadSavedNickname() || DEFAULT_NICKNAME;
     if (!roomId) {
-      setFormError("방 이름을 입력해 주세요.");
+      setFormError(
+        roomsStatus === "ready" && rooms.length > 0 && !manualRoom
+          ? "입장할 방을 눌러 주세요."
+          : "방 이름을 입력해 주세요.",
+      );
       return;
     }
     if (!password) {
       setFormError("비밀번호를 입력해 주세요.");
-      return;
-    }
-    if (!nickname) {
-      setFormError("사용할 별칭(닉네임)을 입력해 주세요.");
       return;
     }
     setBusy(true);
@@ -379,6 +464,8 @@ export default function Overlay({ onClose }: OverlayProps) {
     try {
       const keys = await deriveRoomKeys(roomId, password);
       const response = await joinRoom(roomId, keys.authHash);
+      saveNickname(nickname);
+      setJoinNickname(nickname);
       await enterRoom(response.room, keys, nickname.slice(0, NICKNAME_MAX));
     } catch (error) {
       if (error instanceof SecretApiError && (error.status === 403 || error.status === 404)) {
@@ -446,6 +533,12 @@ export default function Overlay({ onClose }: OverlayProps) {
   };
 
   const inRoom = session !== null;
+  const hasRoomChips = roomsStatus === "ready" && rooms.length > 0;
+  const showManualInput =
+    manualRoom || roomsStatus === "error" || (roomsStatus === "ready" && rooms.length === 0);
+  const selectedRoom = !manualRoom && hasRoomChips && joinRoomId
+    ? rooms.find((room) => room.room_id === joinRoomId) || null
+    : null;
 
   return (
     <div className="garden-backdrop" role="dialog" aria-modal="true" aria-label="시크릿 가든">
@@ -473,6 +566,7 @@ export default function Overlay({ onClose }: OverlayProps) {
                 aria-selected={mode === "create"}
                 className={`garden-tab${mode === "create" ? " is-active" : ""}`}
                 onClick={() => {
+                  modeTouchedRef.current = true;
                   setMode("create");
                   setFormError("");
                 }}
@@ -485,6 +579,7 @@ export default function Overlay({ onClose }: OverlayProps) {
                 aria-selected={mode === "join"}
                 className={`garden-tab${mode === "join" ? " is-active" : ""}`}
                 onClick={() => {
+                  modeTouchedRef.current = true;
                   setMode("join");
                   setFormError("");
                 }}
@@ -561,10 +656,13 @@ export default function Overlay({ onClose }: OverlayProps) {
                     type="text"
                     value={newNickname}
                     onChange={(event) => setNewNickname(event.target.value)}
-                    placeholder="대화방에서 보여 줄 이름"
+                    placeholder={`비워 두면 “${DEFAULT_NICKNAME}”`}
                     maxLength={NICKNAME_MAX}
                     autoComplete="off"
                   />
+                  <p className="garden-help">
+                    지난번에 쓴 별칭을 기억해 둘게요. 비워 두면 “{DEFAULT_NICKNAME}”로 보여요.
+                  </p>
                 </div>
                 <button type="submit" className="garden-btn garden-btn-primary" disabled={busy}>
                   {busy ? "방을 만드는 중…" : "방 만들기"}
@@ -573,42 +671,125 @@ export default function Overlay({ onClose }: OverlayProps) {
             ) : (
               <form className="garden-form" onSubmit={handleJoin} aria-label="방 입장">
                 <div className="garden-field">
-                  <label htmlFor="garden-join-room">방 이름(ID)</label>
-                  <input
-                    id="garden-join-room"
-                    type="text"
-                    value={joinRoomId}
-                    onChange={(event) => setJoinRoomId(event.target.value)}
-                    placeholder="입장할 방 이름"
-                    maxLength={24}
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    spellCheck={false}
-                  />
+                  <span className="garden-label" id="garden-room-list-label">
+                    열린 방
+                  </span>
+                  {roomsStatus === "loading" ? (
+                    <p className="garden-help" role="status">
+                      방 목록을 불러오는 중…
+                    </p>
+                  ) : roomsStatus === "error" ? (
+                    <div className="garden-room-notice">
+                      <p className="garden-help">
+                        방 목록을 불러오지 못했어요. 방 이름을 직접 입력해도 돼요.
+                      </p>
+                      <button
+                        type="button"
+                        className="garden-link-btn"
+                        onClick={() => void refreshRooms()}
+                      >
+                        다시 불러오기
+                      </button>
+                    </div>
+                  ) : rooms.length === 0 ? (
+                    <p className="garden-help" role="status">
+                      지금 열린 방이 없어요. 아래에 방 이름을 직접 입력해 입장해 주세요.
+                    </p>
+                  ) : (
+                    <div
+                      className="garden-room-chips"
+                      role="group"
+                      aria-labelledby="garden-room-list-label"
+                    >
+                      {rooms.map((room) => {
+                        const selected = !manualRoom && joinRoomId === room.room_id;
+                        return (
+                          <button
+                            key={room.room_id}
+                            type="button"
+                            className={`garden-room-chip${selected ? " is-selected" : ""}`}
+                            aria-pressed={selected}
+                            data-testid={`garden-room-${room.room_id}`}
+                            onClick={() => handlePickRoom(room.room_id)}
+                          >
+                            <span className="garden-room-chip-name">{room.room_id}</span>
+                            <span className="garden-room-chip-meta">
+                              {roomSummaryMeta(room)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
+
+                {hasRoomChips ? (
+                  <button
+                    type="button"
+                    className="garden-link-btn garden-manual-toggle"
+                    onClick={() => {
+                      setManualRoom((previous) => !previous);
+                      setFormError("");
+                    }}
+                  >
+                    {manualRoom ? "열린 방 목록에서 고르기" : "다른 방 이름 직접 입력"}
+                  </button>
+                ) : null}
+
+                {showManualInput ? (
+                  <div className="garden-field">
+                    <label htmlFor="garden-join-room">방 이름(ID)</label>
+                    <input
+                      id="garden-join-room"
+                      type="text"
+                      value={joinRoomId}
+                      onChange={(event) => setJoinRoomId(event.target.value)}
+                      placeholder="입장할 방 이름"
+                      maxLength={24}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                    />
+                  </div>
+                ) : null}
+
                 <div className="garden-field">
                   <label htmlFor="garden-join-password">비밀번호</label>
                   <input
                     id="garden-join-password"
+                    ref={passwordRef}
                     type="password"
                     value={joinPassword}
                     onChange={(event) => setJoinPassword(event.target.value)}
-                    placeholder="방 비밀번호"
+                    placeholder={
+                      selectedRoom ? `${selectedRoom.room_id} 방 비밀번호` : "방 비밀번호"
+                    }
                     autoComplete="current-password"
                   />
                 </div>
-                <div className="garden-field">
-                  <label htmlFor="garden-join-nickname">별칭(닉네임)</label>
-                  <input
-                    id="garden-join-nickname"
-                    type="text"
-                    value={joinNickname}
-                    onChange={(event) => setJoinNickname(event.target.value)}
-                    placeholder="대화방에서 보여 줄 이름"
-                    maxLength={NICKNAME_MAX}
-                    autoComplete="off"
-                  />
-                </div>
+
+                <details className="garden-nick">
+                  <summary>
+                    별칭 <strong>{joinNickname.trim() || DEFAULT_NICKNAME}</strong>
+                    <span className="garden-nick-edit">바꾸기</span>
+                  </summary>
+                  <div className="garden-field">
+                    <label htmlFor="garden-join-nickname">별칭(닉네임)</label>
+                    <input
+                      id="garden-join-nickname"
+                      type="text"
+                      value={joinNickname}
+                      onChange={(event) => setJoinNickname(event.target.value)}
+                      placeholder={`비워 두면 “${DEFAULT_NICKNAME}”`}
+                      maxLength={NICKNAME_MAX}
+                      autoComplete="off"
+                    />
+                    <p className="garden-help">
+                      그냥 입장하면 지난번 별칭(없으면 “{DEFAULT_NICKNAME}”)으로 들어가요.
+                    </p>
+                  </div>
+                </details>
+
                 <button type="submit" className="garden-btn garden-btn-primary" disabled={busy}>
                   {busy ? "입장하는 중…" : "입장"}
                 </button>

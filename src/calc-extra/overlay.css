@@ -139,6 +139,118 @@
   word-break: keep-all;
 }
 
+.garden-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: rgba(238, 244, 241, 0.9);
+}
+
+.garden-room-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.garden-room-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  min-width: 92px;
+  min-height: 52px;
+  padding: 8px 14px;
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #eef4f1;
+  text-align: left;
+}
+
+.garden-room-chip:active {
+  transform: scale(0.97);
+}
+
+.garden-room-chip.is-selected {
+  border-color: #6fe3b6;
+  background: rgba(76, 214, 160, 0.2);
+  box-shadow: 0 0 0 1px #6fe3b6 inset;
+}
+
+.garden-room-chip-name {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.garden-room-chip-meta {
+  color: rgba(238, 244, 241, 0.6);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.garden-room-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.garden-link-btn {
+  align-self: flex-start;
+  min-height: 34px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: #8fe9c6;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.garden-manual-toggle {
+  margin-top: -4px;
+}
+
+.garden-nick {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.04);
+  padding: 0 12px;
+}
+
+.garden-nick summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 42px;
+  cursor: pointer;
+  color: rgba(238, 244, 241, 0.82);
+  font-size: 13px;
+  font-weight: 600;
+  list-style: none;
+}
+
+.garden-nick summary::-webkit-details-marker {
+  display: none;
+}
+
+.garden-nick summary strong {
+  color: #eef4f1;
+  font-weight: 800;
+}
+
+.garden-nick-edit {
+  margin-left: auto;
+  color: #8fe9c6;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.garden-nick[open] {
+  padding-bottom: 12px;
+}
+
 .garden-check {
   display: flex;
   align-items: center;

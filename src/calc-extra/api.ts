@@ -17,6 +17,15 @@ export interface RoomInfo {
   expires_at_iso: string | null;
 }
 
+export interface RoomSummary {
+  room_id: string;
+  ttl_hours: number;
+  created_at: number;
+  expires_at: number | null;
+  created_at_iso: string;
+  expires_at_iso: string | null;
+}
+
 export interface OpaqueMessage {
   id: string;
   ciphertext: string;
@@ -74,6 +83,11 @@ function jsonInit(method: string, payload: unknown): RequestInit {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   };
+}
+
+/** 활성 방 목록(이름·생성/만료 시각만) — 입장 화면에서 방을 골라 클릭합니다. */
+export function listRooms(): Promise<{ ok: boolean; rooms: RoomSummary[] }> {
+  return request("/api/secret/rooms", { cache: "no-store" });
 }
 
 export function createRoom(input: {
