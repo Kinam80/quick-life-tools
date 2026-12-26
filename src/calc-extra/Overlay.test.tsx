@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Overlay from "./Overlay";
@@ -6,6 +6,7 @@ import {
   fetchMessages,
   joinRoom,
   listRooms,
+  markRead,
   postMessage,
   type RoomInfo,
   type RoomSummary,
@@ -21,6 +22,7 @@ vi.mock("./api", async (importOriginal) => {
     joinRoom: vi.fn(),
     fetchMessages: vi.fn(),
     postMessage: vi.fn(),
+    markRead: vi.fn(),
   };
 });
 
@@ -44,6 +46,7 @@ const ROOM_SUMMARY: RoomSummary = {
 };
 
 class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -51,16 +54,25 @@ class FakeWebSocket {
   url: string;
   constructor(url: string) {
     this.url = url;
+    FakeWebSocket.instances.push(this);
   }
   close() {}
+  /** 테스트에서 서버가 보낸 WebSocket 이벤트를 흉내 낸다. */
+  emit(payload: unknown) {
+    this.onmessage?.({ data: JSON.stringify(payload) } as MessageEvent);
+  }
 }
+
+const EMPTY_READS = { ok: true, reads: {}, read_by: {} };
 
 describe("시크릿 가든 방 입장 — 방 목록 클릭 · 비밀번호만", () => {
   beforeEach(() => {
+    FakeWebSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeWebSocket);
     vi.mocked(listRooms).mockResolvedValue({ ok: true, rooms: [ROOM_SUMMARY] });
     vi.mocked(joinRoom).mockResolvedValue({ ok: true, room: ROOM_INFO });
     vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [] });
+    vi.mocked(markRead).mockResolvedValue(EMPTY_READS);
   });
 
   afterEach(() => {
@@ -150,10 +162,12 @@ describe("시크릿 가든 — 나갔다 다시 들어와도 '나'와 '상대' �
   const legacyOtherId = "old-other-device-0001";
 
   beforeEach(() => {
+    FakeWebSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeWebSocket);
     vi.mocked(listRooms).mockResolvedValue({ ok: true, rooms: [ROOM_SUMMARY] });
     vi.mocked(joinRoom).mockResolvedValue({ ok: true, room: ROOM_INFO });
     vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [] });
+    vi.mocked(markRead).mockResolvedValue(EMPTY_READS);
   });
 
   afterEach(() => {
@@ -284,5 +298,211 @@ describe("시크릿 가든 — 나갔다 다시 들어와도 '나'와 '상대' �
     await user.click(screen.getByRole("button", { name: "내 글 표시 해제" }));
     expect(again.dataset.mine).toBe("false");
     expect(loadMineOverrides("기남")).not.toContain("old-1");
+  });
+});
+
+describe("시크릿 가든 — 읽음 / 안 읽음 표시", () => {
+  const otherDeviceId = "other-device-0002";
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.mocked(listRooms).mockResolvedValue({ ok: true, rooms: [ROOM_SUMMARY] });
+    vi.mocked(joinRoom).mockResolvedValue({ ok: true, room: ROOM_INFO });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [] });
+    vi.mocked(markRead).mockResolvedValue(EMPTY_READS);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function enterRoom(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: /기남/ }));
+    await user.type(screen.getByLabelText("비밀번호"), "1234");
+    await user.click(screen.getByRole("button", { name: "입장" }));
+    await screen.findByTestId("garden-my-nickname");
+    return window.localStorage.getItem(DEVICE_ID_STORAGE_KEY)!;
+  }
+
+  async function encrypted(nickname: string, text: string) {
+    const keys = await deriveRoomKeys("기남", "1234");
+    return encryptMessage(keys.key, { nickname, text });
+  }
+
+  function rowOf(text: string): HTMLElement {
+    const el = screen.getByText(text).closest("[data-testid='garden-message']") as HTMLElement;
+    expect(el).toBeTruthy();
+    return el;
+  }
+
+  it("입장하면 쌓여 있던 상대 메시지까지 자동으로 읽음 처리한다", async () => {
+    const enc = await encrypted("게스트 0002", "상대가 남긴 글");
+    vi.mocked(fetchMessages).mockResolvedValue({
+      ok: true,
+      room: ROOM_INFO,
+      messages: [
+        {
+          id: "other-1",
+          ciphertext: enc.ciphertext,
+          iv: enc.iv,
+          client_id: otherDeviceId,
+          created_at: 1_800_000_100,
+          read_by: [otherDeviceId],
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    const deviceId = await enterRoom(user);
+    await screen.findByText("상대가 남긴 글");
+
+    await waitFor(() =>
+      expect(markRead).toHaveBeenCalledWith("기남", {
+        auth_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
+        client_id: deviceId,
+        message_id: "other-1",
+      }),
+    );
+  });
+
+  it("상대가 보낸 새 메시지를 실시간으로 받으면 읽음 처리한다", async () => {
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    const deviceId = await enterRoom(user);
+    expect(markRead).not.toHaveBeenCalled();
+
+    const enc = await encrypted("게스트 0002", "방금 온 메시지");
+    const ws = FakeWebSocket.instances.at(-1)!;
+    await act(async () => {
+      ws.emit({
+        type: "message",
+        message: {
+          id: "other-2",
+          ciphertext: enc.ciphertext,
+          iv: enc.iv,
+          client_id: otherDeviceId,
+          created_at: 1_800_000_300,
+        },
+      });
+    });
+
+    const row = (await screen.findByText("방금 온 메시지")).closest(
+      "[data-testid='garden-message']",
+    ) as HTMLElement;
+    expect(row.dataset.mine).toBe("false");
+
+    await waitFor(() =>
+      expect(markRead).toHaveBeenCalledWith("기남", {
+        auth_hash: expect.stringMatching(/^[0-9a-f]{64}$/),
+        client_id: deviceId,
+        message_id: "other-2",
+      }),
+    );
+  });
+
+  it("입장 → 내 메시지 전송 → 안 읽음 '1' → 상대가 읽음 → '읽음' → 나갔다 재입장해도 유지", async () => {
+    vi.mocked(postMessage).mockImplementation(async (_roomId, payload) => ({
+      ok: true,
+      message: {
+        id: "new-1",
+        ciphertext: payload.ciphertext,
+        iv: payload.iv,
+        client_id: payload.client_id,
+        created_at: 1_800_000_200,
+      },
+    }));
+
+    const user = userEvent.setup();
+    const first = render(<Overlay onClose={() => {}} />);
+    const deviceId = await enterRoom(user);
+
+    await user.type(screen.getByLabelText("메시지 입력"), "읽음 테스트");
+    await user.click(screen.getByRole("button", { name: "보내기" }));
+    const row = await waitFor(() => rowOf("읽음 테스트"));
+    const badge = () => row.querySelector("[data-testid='garden-read']") as HTMLElement;
+    // 상대가 아직 안 읽음 — 보낸 직후에는 '1'
+    expect(badge()).toHaveTextContent(/^1$/);
+    expect(badge()).toHaveAttribute("data-read", "false");
+
+    // 상대가 방에 들어와 내 메시지를 읽으면 서버가 'read' 이벤트를 보낸다
+    const ws = FakeWebSocket.instances.at(-1)!;
+    await act(async () => {
+      ws.emit({ type: "read", reads: {}, read_by: { "new-1": [deviceId, otherDeviceId] } });
+    });
+    expect(badge()).toHaveTextContent("읽음");
+    expect(badge()).toHaveAttribute("data-read", "true");
+
+    // 나갔다 다시 들어와도 읽음 상태가 그대로
+    const sent = vi.mocked(postMessage).mock.calls[0][1];
+    first.unmount();
+    vi.mocked(fetchMessages).mockResolvedValue({
+      ok: true,
+      room: ROOM_INFO,
+      messages: [
+        {
+          id: "new-1",
+          ciphertext: sent.ciphertext,
+          iv: sent.iv,
+          client_id: sent.client_id,
+          created_at: 1_800_000_200,
+          read_by: [deviceId, otherDeviceId],
+        },
+      ],
+    });
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    await screen.findByText("읽음 테스트");
+    const again = rowOf("읽음 테스트");
+    const againBadge = again.querySelector("[data-testid='garden-read']") as HTMLElement;
+    expect(again.dataset.mine).toBe("true");
+    expect(againBadge).toHaveTextContent("읽음");
+    expect(againBadge).toHaveAttribute("data-read", "true");
+  });
+
+  it("상대가 아직 안 읽은 내 메시지는 재입장해도 '1' 로 남는다", async () => {
+    vi.mocked(postMessage).mockImplementation(async (_roomId, payload) => ({
+      ok: true,
+      message: {
+        id: "new-2",
+        ciphertext: payload.ciphertext,
+        iv: payload.iv,
+        client_id: payload.client_id,
+        created_at: 1_800_000_400,
+      },
+    }));
+
+    const user = userEvent.setup();
+    const first = render(<Overlay onClose={() => {}} />);
+    const deviceId = await enterRoom(user);
+    await user.type(screen.getByLabelText("메시지 입력"), "아직 안 읽음");
+    await user.click(screen.getByRole("button", { name: "보내기" }));
+    await waitFor(() => rowOf("아직 안 읽음"));
+    const sent = vi.mocked(postMessage).mock.calls[0][1];
+    first.unmount();
+
+    vi.mocked(fetchMessages).mockResolvedValue({
+      ok: true,
+      room: ROOM_INFO,
+      messages: [
+        {
+          id: "new-2",
+          ciphertext: sent.ciphertext,
+          iv: sent.iv,
+          client_id: sent.client_id,
+          created_at: 1_800_000_400,
+          read_by: [deviceId],
+        },
+      ],
+    });
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+    await screen.findByText("아직 안 읽음");
+    const again = rowOf("아직 안 읽음");
+    const badge = again.querySelector("[data-testid='garden-read']") as HTMLElement;
+    expect(badge).toHaveTextContent(/^1$/);
+    expect(badge).toHaveAttribute("data-read", "false");
   });
 });

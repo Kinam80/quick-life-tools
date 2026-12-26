@@ -7,10 +7,12 @@ import {
   fetchMessages,
   joinRoom,
   listRooms,
+  markRead,
   postMessage,
   secretWsUrl,
   subscribeToPush,
   type OpaqueMessage,
+  type ReadState,
   type RoomInfo,
   type RoomSummary,
 } from "./api";
@@ -66,6 +68,8 @@ interface ChatMessage {
   createdAt: number;
   mine: boolean;
   locked?: boolean;
+  /** 이 메시지까지 읽은 참여자 client_id 목록 (서버가 계산) */
+  readBy: string[];
 }
 
 function formatTime(ts: number): string {
@@ -90,6 +94,9 @@ async function openMessage(
   key: CryptoKey,
   myClientId: string,
 ): Promise<ChatMessage> {
+  const readBy = Array.isArray(raw.read_by)
+    ? raw.read_by.filter((id): id is string => typeof id === "string")
+    : [];
   const opened = await decryptMessage(key, raw.ciphertext, raw.iv);
   if (!opened) {
     return {
@@ -100,6 +107,7 @@ async function openMessage(
       createdAt: raw.created_at,
       mine: raw.client_id === myClientId,
       locked: true,
+      readBy,
     };
   }
   return {
@@ -109,6 +117,7 @@ async function openMessage(
     text: opened.text,
     createdAt: raw.created_at,
     mine: raw.client_id === myClientId,
+    readBy,
   };
 }
 
@@ -297,6 +306,46 @@ export default function Overlay({ onClose }: OverlayProps) {
     });
   }, []);
 
+  /** 서버가 돌려준 읽음 상태(read_by: 메시지 id → 읽은 사람 목록)를 화면 메시지에 반영합니다. */
+  const applyReadState = useCallback((state: Partial<ReadState> | null | undefined) => {
+    const map = state?.read_by;
+    if (!map || typeof map !== "object") return;
+    setMessages((previous) => {
+      let changed = false;
+      const next = previous.map((message) => {
+        const readers = map[message.id];
+        if (!Array.isArray(readers)) return message;
+        const readBy = readers.filter((id): id is string => typeof id === "string");
+        const same =
+          readBy.length === message.readBy.length &&
+          readBy.every((id, index) => id === message.readBy[index]);
+        if (same) return message;
+        changed = true;
+        return { ...message, readBy };
+      });
+      return changed ? next : previous;
+    });
+  }, []);
+
+  /** 이 참여자가 방금 확인한 메시지까지 읽었다고 서버에 알립니다. */
+  const sendRead = useCallback(
+    (current: Session, messageId: string) => {
+      if (!messageId) return;
+      void markRead(current.room.room_id, {
+        auth_hash: current.authHash,
+        client_id: current.clientId,
+        message_id: messageId,
+      })
+        .then((state) => {
+          if (sessionRef.current === current) applyReadState(state);
+        })
+        .catch(() => {
+          /* 읽음 표시는 실패해도 채팅·암호화에는 영향 없음 */
+        });
+    },
+    [applyReadState],
+  );
+
   const openSocket = useCallback(
     (current: Session, key: CryptoKey) => {
       const previous = socketRef.current;
@@ -338,11 +387,23 @@ export default function Overlay({ onClose }: OverlayProps) {
           return;
         }
         if (!data || typeof data !== "object") return;
-        const record = data as { type?: unknown; message?: unknown };
+        const record = data as {
+          type?: unknown;
+          message?: unknown;
+          reads?: unknown;
+          read_by?: unknown;
+        };
         if (record.type === "message" && record.message) {
-          void openMessage(record.message as OpaqueMessage, key, current.clientId).then((message) => {
+          const incoming = record.message as OpaqueMessage;
+          void openMessage(incoming, key, current.clientId).then((message) => {
             if (socketRef.current === socket) appendMessage(message);
           });
+          // 상대가 보낸 새 메시지를 화면에서 봤으니 읽음으로 알립니다(내 메아리는 제외).
+          if (incoming.client_id && incoming.client_id !== current.clientId) {
+            sendRead(current, incoming.id);
+          }
+        } else if (record.type === "read") {
+          applyReadState({ read_by: (record.read_by ?? {}) as Record<string, string[]> });
         } else if (record.type === "room_deleted") {
           if (messagesRef.current.length > 0) messagesRef.current.length = 0;
           messagesRef.current = [];
@@ -352,7 +413,7 @@ export default function Overlay({ onClose }: OverlayProps) {
         }
       };
     },
-    [appendMessage],
+    [appendMessage, applyReadState, sendRead],
   );
 
   const enterRoom = useCallback(
@@ -388,6 +449,8 @@ export default function Overlay({ onClose }: OverlayProps) {
         if (sessionRef.current !== current) return;
         messagesRef.current = opened;
         setMessages(opened);
+        // 방에 들어와 불러온 마지막 메시지까지 읽음 처리 → 상대 화면의 '1' 이 '읽음' 으로 바뀝니다.
+        if (opened.length > 0) sendRead(current, opened[opened.length - 1].id);
       } catch (error) {
         if (sessionRef.current === current) {
           setStatusNote(
@@ -405,7 +468,7 @@ export default function Overlay({ onClose }: OverlayProps) {
         }
       });
     },
-    [deviceId, openSocket],
+    [deviceId, openSocket, sendRead],
   );
 
   const handleCreate = async (event: FormEvent) => {
@@ -504,6 +567,7 @@ export default function Overlay({ onClose }: OverlayProps) {
         text,
         createdAt: response.message.created_at,
         mine: true,
+        readBy: [],
       });
       setDraft("");
     } catch (error) {
@@ -855,6 +919,11 @@ export default function Overlay({ onClose }: OverlayProps) {
                       ? "나"
                       : mineLabel(message.nickname, autoNickname)
                     : senderLabel(message.nickname, message.clientId);
+                  // 내 메시지는 나 말고 다른 참여자가 읽었는지 — 안 읽었으면 '1', 읽었으면 '읽음'
+                  const readByOthers = mine
+                    ? message.readBy.filter((id) => id !== deviceId)
+                    : [];
+                  const read = readByOthers.length > 0;
                   const style = mine
                     ? undefined
                     : ({ "--sender-color": senderColor(message.clientId) } as CSSProperties);
@@ -872,6 +941,16 @@ export default function Overlay({ onClose }: OverlayProps) {
                       <div className="garden-msg-head">
                         <span className="garden-msg-nick">{label}</span>
                         <span className="garden-msg-time">{formatTime(message.createdAt)}</span>
+                        {mine ? (
+                          <span
+                            className={`garden-msg-read ${read ? "is-read" : "is-unread"}`}
+                            data-testid="garden-read"
+                            data-read={read ? "true" : "false"}
+                            aria-label={read ? "상대가 읽음" : "상대가 안 읽음"}
+                          >
+                            {read ? "읽음" : "1"}
+                          </span>
+                        ) : null}
                         {!message.mine && !message.locked ? (
                           <button
                             type="button"

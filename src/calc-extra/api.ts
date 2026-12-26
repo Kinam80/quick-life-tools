@@ -34,6 +34,20 @@ export interface OpaqueMessage {
   iv: string;
   client_id: string;
   created_at: number;
+  /** 이 메시지까지 읽은 참여자 client_id 목록 — 서버가 조회할 때 계산해 붙입니다. */
+  read_by?: string[];
+}
+
+export interface ReadCursor {
+  last_read_id: string;
+  last_read_at: number;
+  updated_at?: number;
+}
+
+/** 읽음 상태 — 참여자별 커서(reads)와 메시지별 읽은 사람(read_by). */
+export interface ReadState {
+  reads: Record<string, ReadCursor>;
+  read_by: Record<string, string[]>;
 }
 
 export class SecretApiError extends Error {
@@ -118,10 +132,29 @@ export function joinRoom(
 export function fetchMessages(
   roomId: string,
   authHash: string,
-): Promise<{ ok: boolean; room: RoomInfo; messages: OpaqueMessage[] }> {
+): Promise<{
+  ok: boolean;
+  room: RoomInfo;
+  messages: OpaqueMessage[];
+  reads?: Record<string, ReadCursor>;
+}> {
   const query = `auth_hash=${encodeURIComponent(authHash)}`;
   return request(
     `/api/secret/rooms/${encodeURIComponent(roomId)}/messages?${query}`,
+  );
+}
+
+/**
+ * 이 참여자(client_id)가 ``messageId`` 까지 읽었다고 서버에 기록합니다.
+ * 서버는 방 접속자 모두에게 ``read`` 이벤트로 새 읽음 상태를 알려 줍니다.
+ */
+export function markRead(
+  roomId: string,
+  payload: { auth_hash: string; client_id: string; message_id: string },
+): Promise<{ ok: boolean } & ReadState> {
+  return request(
+    `/api/secret/rooms/${encodeURIComponent(roomId)}/read`,
+    jsonInit("POST", payload),
   );
 }
 
