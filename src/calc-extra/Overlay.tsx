@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import "./overlay.css";
 import {
   SecretApiError,
@@ -7,7 +7,6 @@ import {
   fetchMessages,
   joinRoom,
   listRooms,
-  newClientId,
   postMessage,
   secretWsUrl,
   subscribeToPush,
@@ -16,32 +15,26 @@ import {
   type RoomSummary,
 } from "./api";
 import { decryptMessage, deriveRoomKeys, encryptMessage, type RoomKeys } from "./crypto";
+import {
+  autoNicknameFor,
+  effectiveNickname,
+  getDeviceId,
+  loadMineOverrides,
+  loadSavedNickname,
+  saveMineOverrides,
+  saveNickname,
+  senderColor,
+  senderLabel,
+  NICKNAME_MAX,
+} from "./identity";
 
 const ROOM_ID_PATTERN = /^[가-힣A-Za-z0-9_.-]{1,24}$/;
-const NICKNAME_MAX = 20;
 const MESSAGE_MAX = 500;
 const DEFAULT_SIGNAL = "..";
-/** 별칭을 입력하지 않아도 막히지 않도록 기본으로 쓰는 이름 */
-const DEFAULT_NICKNAME = "게스트";
-/** 직전에 사용한 별칭 — 다음 입장 때 자동으로 채워 화면을 단순하게 유지합니다. */
-const NICKNAME_STORAGE_KEY = "garden:last-nickname";
 
-function loadSavedNickname(): string {
-  try {
-    return (window.localStorage.getItem(NICKNAME_STORAGE_KEY) || "").trim().slice(0, NICKNAME_MAX);
-  } catch {
-    return "";
-  }
-}
-
-function saveNickname(value: string): void {
-  const cleaned = value.trim().slice(0, NICKNAME_MAX);
-  if (!cleaned) return;
-  try {
-    window.localStorage.setItem(NICKNAME_STORAGE_KEY, cleaned);
-  } catch {
-    /* 저장소를 쓸 수 없으면 이번 대화에서만 씁니다 */
-  }
+/** 내 말풍선 이름 — 별칭을 직접 정했으면 "나 · 별칭", 기기 자동 별칭이면 그냥 "나". */
+function mineLabel(nickname: string, autoNickname: string): string {
+  return nickname && nickname !== autoNickname ? `나 · ${nickname}` : "나";
 }
 
 function roomSummaryMeta(room: RoomSummary): string {
@@ -112,7 +105,7 @@ async function openMessage(
   return {
     id: raw.id,
     clientId: raw.client_id,
-    nickname: opened.nickname || "익명",
+    nickname: opened.nickname.trim(),
     text: opened.text,
     createdAt: raw.created_at,
     mine: raw.client_id === myClientId,
@@ -121,6 +114,10 @@ async function openMessage(
 
 export default function Overlay({ onClose }: OverlayProps) {
   const [mode, setMode] = useState<Mode>("create");
+  // 이 브라우저(기기)에 고정된 익명 식별자 — 방을 나갔다 다시 들어와도 같은 값이라
+  // 내가 보낸 메시지가 다시 들어와도 '나'로 남습니다. (예전에는 입장할 때마다 새로 만들었음)
+  const [deviceId] = useState(() => getDeviceId());
+  const autoNickname = autoNicknameFor(deviceId);
 
   // 방 만들기
   const [newRoomId, setNewRoomId] = useState("");
@@ -154,6 +151,8 @@ export default function Overlay({ onClose }: OverlayProps) {
   const [pushNote, setPushNote] = useState("");
   const [confirmStep, setConfirmStep] = useState<0 | 1 | 2>(0);
   const [deleting, setDeleting] = useState(false);
+  // 이 브라우저에서 "내 글"로 직접 표시한 옛 메시지 id (방별 · localStorage 저장)
+  const [mineOverrides, setMineOverrides] = useState<Set<string>>(() => new Set());
 
   // 메모리에서 지워야 하는 것들(숨기기·탭 전환·언마운트 때 비웁니다)
   const socketRef = useRef<WebSocket | null>(null);
@@ -198,6 +197,7 @@ export default function Overlay({ onClose }: OverlayProps) {
     setStatusNote("");
     setPushNote("");
     setConfirmStep(0);
+    setMineOverrides(new Set());
   }, []);
 
   /** [계산기로 숨기기]·ESC·탭 전환 — 즉시 숨기고 계산기 표시를 0 으로 되돌립니다. */
@@ -322,7 +322,7 @@ export default function Overlay({ onClose }: OverlayProps) {
       socket.onclose = () => {
         if (socketRef.current !== socket) return;
         setConnected(false);
-        if (sessionRef.current?.clientId === current.clientId) {
+        if (sessionRef.current === current) {
           setStatusNote("실시간 연결이 끊겼어요. 새 메시지는 다시 입장하면 볼 수 있어요.");
         }
       };
@@ -357,7 +357,9 @@ export default function Overlay({ onClose }: OverlayProps) {
 
   const enterRoom = useCallback(
     async (room: RoomInfo, keys: RoomKeys, nickname: string) => {
-      const clientId = newClientId();
+      // 기기 고정 식별자 — 재입장해도 같은 값이라 내가 보낸 옛 메시지의 client_id 와 맞아
+      // 다시 들어와도 '나' 말풍선으로 남습니다.
+      const clientId = deviceId;
       const current: Session = {
         room,
         authHash: keys.authHash,
@@ -367,6 +369,7 @@ export default function Overlay({ onClose }: OverlayProps) {
       keyRef.current = keys.key;
       sessionRef.current = current;
       setSession(current);
+      setMineOverrides(new Set(loadMineOverrides(room.room_id)));
       setFormError("");
       setStatusNote("");
       setPushNote("");
@@ -378,15 +381,15 @@ export default function Overlay({ onClose }: OverlayProps) {
 
       try {
         const response = await fetchMessages(room.room_id, keys.authHash);
-        if (sessionRef.current?.clientId !== clientId) return;
+        if (sessionRef.current !== current) return;
         const opened = await Promise.all(
           response.messages.map((raw) => openMessage(raw, keys.key, clientId)),
         );
-        if (sessionRef.current?.clientId !== clientId) return;
+        if (sessionRef.current !== current) return;
         messagesRef.current = opened;
         setMessages(opened);
       } catch (error) {
-        if (sessionRef.current?.clientId === clientId) {
+        if (sessionRef.current === current) {
           setStatusNote(
             error instanceof SecretApiError ? error.detail : "대화를 불러오지 못했어요.",
           );
@@ -397,12 +400,12 @@ export default function Overlay({ onClose }: OverlayProps) {
 
       // 첫 방 입장 시 알림 권한 요청 → VAPID 공개키 → 푸시 구독 등록
       void subscribeToPush(room.room_id, keys.authHash, clientId).then((ok) => {
-        if (ok && sessionRef.current?.clientId === clientId) {
+        if (ok && sessionRef.current === current) {
           setPushNote("날씨 알림이 켜졌어요. (하루 한 번)");
         }
       });
     },
-    [openSocket],
+    [deviceId, openSocket],
   );
 
   const handleCreate = async (event: FormEvent) => {
@@ -410,8 +413,8 @@ export default function Overlay({ onClose }: OverlayProps) {
     if (busy) return;
     const roomId = newRoomId.trim();
     const password = newPassword;
-    // 별칭을 따로 입력하지 않아도 지난번 별칭(없으면 기본 별칭)으로 막힘없이 들어갑니다.
-    const nickname = newNickname.trim() || loadSavedNickname() || DEFAULT_NICKNAME;
+    // 별칭을 따로 입력하지 않아도 지난번 별칭(없으면 기기 고정 별칭 예: “게스트 7F3A”)으로 들어갑니다.
+    const nickname = effectiveNickname(newNickname, deviceId);
     if (!ROOM_ID_PATTERN.test(roomId)) {
       setFormError("방 이름은 한글·영문·숫자와 _ . - 로 1~24자까지 입력해 주세요.");
       return;
@@ -430,9 +433,9 @@ export default function Overlay({ onClose }: OverlayProps) {
         signal: signal.trim() || DEFAULT_SIGNAL,
         ttlHours: autoDelete ? 24 : 0,
       });
-      saveNickname(nickname);
-      setNewNickname(nickname);
-      await enterRoom(response.room, keys, nickname.slice(0, NICKNAME_MAX));
+      saveNickname(newNickname);
+      setNewNickname(loadSavedNickname());
+      await enterRoom(response.room, keys, nickname);
     } catch (error) {
       setFormError(error instanceof SecretApiError ? error.detail : "방을 만들지 못했어요.");
     } finally {
@@ -445,8 +448,8 @@ export default function Overlay({ onClose }: OverlayProps) {
     if (busy) return;
     const roomId = joinRoomId.trim();
     const password = joinPassword;
-    // 별칭 입력란을 건드리지 않았어도 지난번 별칭(없으면 기본 별칭)으로 막힘없이 입장합니다.
-    const nickname = joinNickname.trim() || loadSavedNickname() || DEFAULT_NICKNAME;
+    // 별칭 입력란을 건드리지 않았어도 지난번 별칭(없으면 기기 고정 별칭)으로 막힘없이 입장합니다.
+    const nickname = effectiveNickname(joinNickname, deviceId);
     if (!roomId) {
       setFormError(
         roomsStatus === "ready" && rooms.length > 0 && !manualRoom
@@ -464,9 +467,9 @@ export default function Overlay({ onClose }: OverlayProps) {
     try {
       const keys = await deriveRoomKeys(roomId, password);
       const response = await joinRoom(roomId, keys.authHash);
-      saveNickname(nickname);
-      setJoinNickname(nickname);
-      await enterRoom(response.room, keys, nickname.slice(0, NICKNAME_MAX));
+      saveNickname(joinNickname);
+      setJoinNickname(loadSavedNickname());
+      await enterRoom(response.room, keys, nickname);
     } catch (error) {
       if (error instanceof SecretApiError && (error.status === 403 || error.status === 404)) {
         setFormError("방 이름 또는 비밀번호가 맞지 않아요.");
@@ -493,7 +496,7 @@ export default function Overlay({ onClose }: OverlayProps) {
         iv: encrypted.iv,
         client_id: current.clientId,
       });
-      if (sessionRef.current?.clientId !== current.clientId) return;
+      if (sessionRef.current !== current) return;
       appendMessage({
         id: response.message.id,
         clientId: response.message.client_id,
@@ -531,6 +534,22 @@ export default function Overlay({ onClose }: OverlayProps) {
       setConfirmStep(0);
     }
   };
+
+  /**
+   * 옛 메시지(기기 식별자가 생기기 전에 보내 '게스트'로만 남은 글)나 다른 기기에서 보낸
+   * 내 글을 이 브라우저에서만 "내 글"로 표시합니다. 서버·암호문은 건드리지 않습니다.
+   */
+  const toggleMineOverride = useCallback((messageId: string) => {
+    const roomId = sessionRef.current?.room.room_id;
+    if (!roomId) return;
+    setMineOverrides((previous) => {
+      const next = new Set(previous);
+      if (next.has(messageId)) next.delete(messageId);
+      else next.add(messageId);
+      saveMineOverrides(roomId, next);
+      return next;
+    });
+  }, []);
 
   const inRoom = session !== null;
   const hasRoomChips = roomsStatus === "ready" && rooms.length > 0;
@@ -656,12 +675,13 @@ export default function Overlay({ onClose }: OverlayProps) {
                     type="text"
                     value={newNickname}
                     onChange={(event) => setNewNickname(event.target.value)}
-                    placeholder={`비워 두면 “${DEFAULT_NICKNAME}”`}
+                    placeholder={`비워 두면 “${autoNickname}”`}
                     maxLength={NICKNAME_MAX}
                     autoComplete="off"
                   />
                   <p className="garden-help">
-                    지난번에 쓴 별칭을 기억해 둘게요. 비워 두면 “{DEFAULT_NICKNAME}”로 보여요.
+                    지난번에 쓴 별칭을 기억해 둘게요. 비워 두면 이 기기 전용 별칭 “{autoNickname}”
+                    으로 들어가서 상대와 구분돼요.
                   </p>
                 </div>
                 <button type="submit" className="garden-btn garden-btn-primary" disabled={busy}>
@@ -770,7 +790,7 @@ export default function Overlay({ onClose }: OverlayProps) {
 
                 <details className="garden-nick">
                   <summary>
-                    별칭 <strong>{joinNickname.trim() || DEFAULT_NICKNAME}</strong>
+                    별칭 <strong>{effectiveNickname(joinNickname, deviceId)}</strong>
                     <span className="garden-nick-edit">바꾸기</span>
                   </summary>
                   <div className="garden-field">
@@ -780,12 +800,13 @@ export default function Overlay({ onClose }: OverlayProps) {
                       type="text"
                       value={joinNickname}
                       onChange={(event) => setJoinNickname(event.target.value)}
-                      placeholder={`비워 두면 “${DEFAULT_NICKNAME}”`}
+                      placeholder={`비워 두면 “${autoNickname}”`}
                       maxLength={NICKNAME_MAX}
                       autoComplete="off"
                     />
                     <p className="garden-help">
-                      그냥 입장하면 지난번 별칭(없으면 “{DEFAULT_NICKNAME}”)으로 들어가요.
+                      그냥 입장하면 지난번 별칭(없으면 이 기기 전용 별칭 “{autoNickname}”)으로
+                      들어가요.
                     </p>
                   </div>
                 </details>
@@ -803,6 +824,9 @@ export default function Overlay({ onClose }: OverlayProps) {
                 <strong className="garden-room-name">{session.room.room_id}</strong>
                 <span className="garden-room-meta">
                   {expiryLabel(session.room)} · 끝 신호 &ldquo;{session.room.signal}&rdquo;
+                </span>
+                <span className="garden-room-me" data-testid="garden-my-nickname">
+                  내 별칭 <strong>{session.nickname}</strong>
                 </span>
               </div>
               <span className="garden-status" data-testid="garden-connection">
@@ -823,21 +847,52 @@ export default function Overlay({ onClose }: OverlayProps) {
                   저장됩니다.
                 </p>
               ) : (
-                messages.map((message) => (
-                  <div
-                    key={message.id}
-                    className={`garden-msg${message.mine ? " mine" : ""}${
-                      message.locked ? " is-locked" : ""
-                    }`}
-                    data-testid="garden-message"
-                  >
-                    <div className="garden-msg-head">
-                      <span className="garden-msg-nick">{message.mine ? "나" : message.nickname}</span>
-                      <span className="garden-msg-time">{formatTime(message.createdAt)}</span>
+                messages.map((message) => {
+                  const overriddenMine = !message.mine && mineOverrides.has(message.id);
+                  const mine = message.mine || overriddenMine;
+                  const label = mine
+                    ? overriddenMine
+                      ? "나"
+                      : mineLabel(message.nickname, autoNickname)
+                    : senderLabel(message.nickname, message.clientId);
+                  const style = mine
+                    ? undefined
+                    : ({ "--sender-color": senderColor(message.clientId) } as CSSProperties);
+                  return (
+                    <div
+                      key={message.id}
+                      className={`garden-msg${mine ? " mine" : ""}${
+                        message.locked ? " is-locked" : ""
+                      }`}
+                      data-testid="garden-message"
+                      data-mine={mine ? "true" : "false"}
+                      data-sender={message.clientId}
+                      style={style}
+                    >
+                      <div className="garden-msg-head">
+                        <span className="garden-msg-nick">{label}</span>
+                        <span className="garden-msg-time">{formatTime(message.createdAt)}</span>
+                        {!message.mine && !message.locked ? (
+                          <button
+                            type="button"
+                            className="garden-msg-mark"
+                            onClick={() => toggleMineOverride(message.id)}
+                            aria-label={
+                              overriddenMine
+                                ? "내 글 표시 해제"
+                                : "이 메시지를 내가 보낸 것으로 표시"
+                            }
+                            aria-pressed={overriddenMine}
+                            data-testid="garden-mark-mine"
+                          >
+                            {overriddenMine ? "표시 해제" : "내 글"}
+                          </button>
+                        ) : null}
+                      </div>
+                      <div className="garden-msg-text">{message.text}</div>
                     </div>
-                    <div className="garden-msg-text">{message.text}</div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 

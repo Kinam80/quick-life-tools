@@ -3,6 +3,8 @@
  * 서버에는 auth_hash(인증 해시)와 암호문만 보내고 비밀번호·평문은 보내지 않습니다.
  */
 
+import { createRandomId } from "./identity";
+
 export const SECRET_API_BASE: string =
   ((import.meta.env.VITE_SECRET_API_BASE as string | undefined) ?? "").trim().replace(/\/+$/, "") ||
   "https://api.hancum.com";
@@ -144,17 +146,13 @@ export function secretWsUrl(roomId: string, authHash: string, clientId: string):
   return `${base}/api/secret/ws/${encodeURIComponent(roomId)}?${query}`;
 }
 
-/** 탭(세션)마다 하나씩 만드는 익명 클라이언트 식별자 — 내 메시지 구분·푸시 제외에 씁니다. */
+/**
+ * 무작위 익명 식별자 생성기.
+ * 메시지에는 이제 브라우저에 저장된 기기 식별자(identity.getDeviceId)를 쓰고,
+ * 이 함수는 기기 식별자를 처음 만들 때(또는 저장소를 못 쓸 때)만 쓰입니다.
+ */
 export function newClientId(): string {
-  const cryptoObj = globalThis.crypto;
-  if (cryptoObj && typeof cryptoObj.randomUUID === "function") {
-    return cryptoObj.randomUUID();
-  }
-  let result = "c-";
-  for (let index = 0; index < 24; index += 1) {
-    result += Math.floor(Math.random() * 16).toString(16);
-  }
-  return result;
+  return createRandomId();
 }
 
 function urlBase64ToBytes(value: string): Uint8Array {

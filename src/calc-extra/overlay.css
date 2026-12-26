@@ -357,6 +357,19 @@
   margin-top: 1px;
 }
 
+.garden-room-me {
+  display: block;
+  color: rgba(238, 244, 241, 0.72);
+  font-size: 11.5px;
+  font-weight: 600;
+  margin-top: 1px;
+}
+
+.garden-room-me strong {
+  color: #8fe9c6;
+  font-weight: 800;
+}
+
 .garden-dot {
   display: inline-block;
   width: 8px;
@@ -417,6 +430,36 @@
 .garden-msg-nick {
   font-weight: 700;
   color: #bfe9d6;
+}
+
+/* 상대 말풍선 — 보낸 사람마다 다른 색: 이름 글자와 말풍선 왼쪽 선에 씁니다 */
+.garden-msg:not(.mine) .garden-msg-nick {
+  color: var(--sender-color, #bfe9d6);
+}
+
+.garden-msg:not(.mine) .garden-msg-text {
+  border-left: 3px solid var(--sender-color, rgba(255, 255, 255, 0.25));
+}
+
+.garden-msg.mine .garden-msg-nick {
+  color: #8fe9c6;
+}
+
+.garden-msg-mark {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: rgba(238, 244, 241, 0.5);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.garden-msg-mark[aria-pressed="true"] {
+  color: #8fe9c6;
 }
 
 .garden-msg-text {
