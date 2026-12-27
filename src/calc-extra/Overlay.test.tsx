@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Overlay from "./Overlay";
@@ -904,5 +904,327 @@ describe("시크릿 가든 — 사진·음악·파일 첨부(E2EE)", () => {
     expect(authHash).toMatch(/^[0-9a-f]{64}$/);
     expect(fileId).toBe(vi.mocked(postMessage).mock.calls[0][1].attachment_file_id);
     expect(screen.queryByTestId("garden-attachment")).not.toBeInTheDocument();
+  });
+});
+
+describe("시크릿 가든 — 파일 선택창 자동 잠금 튕김 수정 · 인앱 사진 뷰어", () => {
+  const otherDeviceId = "other-device-0003";
+
+  let blobStore: Map<string, Uint8Array<ArrayBuffer>>;
+  let urlSeq: number;
+  let uploadSeq: number;
+  let sentSeq: number;
+  let clickedAnchors: HTMLAnchorElement[];
+
+  function setVisibility(state: "hidden" | "visible") {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  }
+
+  function restoreVisibility() {
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.mocked(listRooms).mockResolvedValue({ ok: true, rooms: [ROOM_SUMMARY] });
+    vi.mocked(joinRoom).mockResolvedValue({ ok: true, room: ROOM_INFO });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [] });
+    vi.mocked(markRead).mockResolvedValue(EMPTY_READS);
+    vi.mocked(deleteFile).mockResolvedValue({ ok: true, deleted: true });
+
+    blobStore = new Map();
+    urlSeq = 0;
+    uploadSeq = 0;
+    sentSeq = 0;
+    clickedAnchors = [];
+
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => `blob:mock-${++urlSeq}`),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push(this);
+    });
+
+    vi.mocked(uploadFile).mockImplementation(async (_roomId, _authHash, data) => {
+      const file_id = (++uploadSeq).toString(16).padStart(32, "0");
+      blobStore.set(file_id, new Uint8Array(data));
+      return { file_id, size: data.length, created_at: 1_800_000_100 };
+    });
+    vi.mocked(fetchFile).mockImplementation(async (_roomId, fileId) => {
+      const stored = blobStore.get(fileId);
+      if (!stored) {
+        throw new SecretApiError("file_not_found", 404, "파일을 찾을 수 없어요. 방이 폭파되었거나 만료되어 삭제되었어요.");
+      }
+      return new Uint8Array(stored);
+    });
+    vi.mocked(postMessage).mockImplementation(async (_roomId, payload) => ({
+      ok: true,
+      message: {
+        id: `sent-${++sentSeq}`,
+        ciphertext: payload.ciphertext,
+        iv: payload.iv,
+        client_id: payload.client_id,
+        created_at: 1_800_000_200,
+        ...(payload.attachment_file_id
+          ? { attachment: { file_id: payload.attachment_file_id, size: blobStore.get(payload.attachment_file_id)?.length ?? 0 } }
+          : {}),
+      },
+    }));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    restoreVisibility();
+  });
+
+  async function enterRoom(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: /기남/ }));
+    await user.type(screen.getByLabelText("비밀번호"), "1234");
+    await user.click(screen.getByRole("button", { name: "입장" }));
+    await screen.findByTestId("garden-my-nickname");
+    return window.localStorage.getItem(DEVICE_ID_STORAGE_KEY)!;
+  }
+
+  async function otherImageMessage(input: { id: string; fileId: string; name: string }) {
+    const keys = await deriveRoomKeys("기남", "1234");
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, input.id.length]);
+    const blob = await encryptFile(keys.key, bytes);
+    blobStore.set(input.fileId, new Uint8Array(blob.data));
+    const encrypted = await encryptMessage(keys.key, {
+      nickname: "게스트 0002",
+      text: "",
+      attachment: {
+        fileId: input.fileId,
+        name: input.name,
+        mime: "image/png",
+        size: bytes.length,
+        iv: blob.iv,
+      },
+    });
+    return {
+      id: input.id,
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      client_id: otherDeviceId,
+      created_at: 1_800_000_150,
+      read_by: [otherDeviceId],
+    };
+  }
+
+  it("📎 를 누르고 파일 선택창에 화면을 가려도(hidden·blur·pagehide) 계산기로 튕기지 않고, 고른 사진이 그대로 업로드된다", async () => {
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<Overlay onClose={onClose} />);
+    await enterRoom(user);
+
+    const inputClick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+    await user.click(screen.getByTestId("garden-attach-button"));
+    expect(inputClick).toHaveBeenCalledTimes(1);
+
+    // 안드로이드에서 파일 선택창이 열린 동안: 문서가 hidden 이 되고 창 포커스가 빠지며 pagehide 가 올 수 있다
+    setVisibility("hidden");
+    fireEvent(window, new Event("blur"));
+    fireEvent(window, new Event("pagehide"));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("garden-my-nickname")).toBeInTheDocument();
+    // 폴더를 오래 살펴봐도(선택창이 열려 있는 동안) 방이 유지된다
+    expect(screen.getByTestId("garden-messages")).toBeInTheDocument();
+
+    // 파일을 고르고 돌아온 순간
+    setVisibility("visible");
+    fireEvent(window, new Event("focus"));
+    const file = new File([new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4])], "폴더사진.png", { type: "image/png" });
+    await user.upload(screen.getByTestId("garden-file-input"), file);
+
+    await waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId("garden-image")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    // 업로드 직후의 짧은 꼬리 유예 동안에도 blur/숨김에 튕기지 않는다
+    fireEvent(window, new Event("blur"));
+    setVisibility("hidden");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("garden-image")).toBeInTheDocument();
+    inputClick.mockRestore();
+  });
+
+  it("파일 선택 유예가 없을 때는 일반적인 탭/앱 전환(visibilitychange hidden·blur)에 예전처럼 즉시 계산기로 숨긴다", async () => {
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<Overlay onClose={onClose} />);
+    await enterRoom(user);
+
+    setVisibility("hidden");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTestId("garden-messages")).not.toBeInTheDocument());
+  });
+
+  it("일반 상태에서 창 포커스가 빠져도(blur) 자동 잠금된다", async () => {
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<Overlay onClose={onClose} />);
+    await enterRoom(user);
+
+    fireEvent(window, new Event("blur"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("파일 선택을 취소(cancel)하면 잠시(4초) 유예한 뒤 다시 일반 자동 잠금이 동작한다", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<Overlay onClose={onClose} />);
+    await enterRoom(user);
+
+    const inputClick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+    await user.click(screen.getByTestId("garden-attach-button"));
+    now += 500;
+    setVisibility("hidden");
+    fireEvent(window, new Event("blur"));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 선택창을 취소하고 돌아옴 — input 의 cancel 이벤트
+    now += 1_000;
+    setVisibility("visible");
+    fireEvent(window, new Event("focus"));
+    fireEvent(screen.getByTestId("garden-file-input"), new Event("cancel"));
+
+    now += 3_000; // 취소 유예(4초) 안
+    setVisibility("hidden");
+    expect(onClose).not.toHaveBeenCalled();
+
+    now += 1_500; // 유예가 끝난 뒤
+    setVisibility("hidden");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    inputClick.mockRestore();
+  });
+
+  it("선택창에서 change·cancel 이벤트 없이 돌아오면 복귀 4초 뒤 유예가 풀린다", async () => {
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<Overlay onClose={onClose} />);
+    await enterRoom(user);
+
+    // 복귀 4초 타이머까지 검증하기 위해 가짜 타이머로 전환
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-28T09:00:00+09:00").getTime());
+      const inputClick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+      fireEvent.click(screen.getByTestId("garden-attach-button"));
+
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      setVisibility("hidden");
+      expect(onClose).not.toHaveBeenCalled();
+
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      setVisibility("visible"); // 파일 선택 이벤트 없이 돌아옴 → 복귀 4초 타이머 시작
+      // 복귀 직후(4초 안)에는 아직 유예 중
+      act(() => {
+        vi.advanceTimersByTime(1_000);
+      });
+      setVisibility("hidden");
+      expect(onClose).not.toHaveBeenCalled();
+      // 복귀 4초가 지나면 타이머가 유예를 풀고, 다음 숨김은 자동 잠금
+      act(() => {
+        vi.advanceTimersByTime(3_000);
+      });
+      setVisibility("hidden");
+      expect(onClose).toHaveBeenCalledTimes(1);
+      inputClick.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("다운로드 버튼을 누른 직후 blur/숨김이 와도 유예(8초) 동안은 튕기지 않고, 지나면 잠긴다", async () => {
+    let now = 3_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const message = await otherImageMessage({ id: "img-dl", fileId: "e".repeat(32), name: "저장사진.png" });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [message] });
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<Overlay onClose={onClose} />);
+    await enterRoom(user);
+    const img = await screen.findByTestId("garden-image");
+    const row = img.closest("[data-testid='garden-message']") as HTMLElement;
+
+    await user.click(within(row).getByTestId("garden-download"));
+    await waitFor(() => expect(clickedAnchors.length).toBe(1));
+
+    now += 500;
+    fireEvent(window, new Event("blur"));
+    setVisibility("hidden");
+    expect(onClose).not.toHaveBeenCalled();
+
+    now += 8_000;
+    setVisibility("hidden");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("사진 크게 보기는 가든 안에서 열리고(새 창 없음) 이전/다음·다운로드·닫기가 되며, 일반 숨김 시 뷰어까지 함께 닫힌다", async () => {
+    let now = 5_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const first = await otherImageMessage({ id: "img-1", fileId: "1".repeat(32), name: "첫사진.png" });
+    const second = await otherImageMessage({ id: "img-2", fileId: "2".repeat(32), name: "둘째사진.png" });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [first, second] });
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<Overlay onClose={onClose} />);
+    await enterRoom(user);
+
+    const opens = await screen.findAllByTestId("garden-image-open");
+    await waitFor(() => expect(opens).toHaveLength(2));
+    await user.click(opens[0]);
+
+    const lightbox = screen.getByTestId("garden-lightbox");
+    expect(within(lightbox).getByTestId("garden-lightbox-img")).toHaveAttribute("alt", "첫사진.png");
+    expect(within(lightbox).getByTestId("garden-lightbox-count")).toHaveTextContent("1 / 2");
+
+    // 다음 사진으로 넘김
+    await user.click(within(lightbox).getByTestId("garden-lightbox-next"));
+    expect(within(lightbox).getByTestId("garden-lightbox-img")).toHaveAttribute("alt", "둘째사진.png");
+    expect(within(lightbox).getByTestId("garden-lightbox-count")).toHaveTextContent("2 / 2");
+    // 이전 사진으로 되돌아감
+    await user.click(within(lightbox).getByTestId("garden-lightbox-prev"));
+    expect(within(lightbox).getByTestId("garden-lightbox-img")).toHaveAttribute("alt", "첫사진.png");
+
+    // 뷰어 안의 다운로드 버튼으로 바로 저장
+    await user.click(within(lightbox).getByTestId("garden-lightbox-download"));
+    await waitFor(() => expect(clickedAnchors.length).toBe(1));
+    expect(clickedAnchors[0].download).toBe("첫사진.png");
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // 닫기
+    await user.click(within(lightbox).getByTestId("garden-lightbox-close"));
+    expect(screen.queryByTestId("garden-lightbox")).not.toBeInTheDocument();
+    expect(screen.getByTestId("garden-messages")).toBeInTheDocument();
+
+    // 뷰어를 다시 열고, 파일 선택 유예 없이 홈 버튼(숨김) → 뷰어와 방 모두 계산기로 숨김
+    // (방금 다운로드 유예 8초가 지난 뒤)
+    now += 9_000;
+    await user.click(screen.getAllByTestId("garden-image-open")[0]);
+    expect(screen.getByTestId("garden-lightbox")).toBeInTheDocument();
+    setVisibility("hidden");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTestId("garden-lightbox")).not.toBeInTheDocument());
+    expect(screen.queryByTestId("garden-messages")).not.toBeInTheDocument();
   });
 });

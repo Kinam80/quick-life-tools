@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent } from "react";
 import "./overlay.css";
+import {
+  PICKER_RETURN_GRACE_MS,
+  POST_PICKER_GRACE_MS,
+  UPLOAD_LOCK_DEFER_MS,
+  createLockGuard,
+  type LockGuardReason,
+} from "./lockGuard";
 import {
   MAX_FILE_BYTES,
   SecretApiError,
@@ -46,6 +53,14 @@ import {
 const ROOM_ID_PATTERN = /^[가-힣A-Za-z0-9_.-]{1,24}$/;
 const MESSAGE_MAX = 500;
 const DEFAULT_SIGNAL = "..";
+
+/** 예약된 타이머를 지웁니다. */
+function stopTimer(ref: { current: number | null }) {
+  if (ref.current !== null) {
+    window.clearTimeout(ref.current);
+    ref.current = null;
+  }
+}
 
 /** 내 말풍선 이름 — 별칭을 직접 정했으면 "나 · 별칭", 기기 자동 별칭이면 그냥 "나". */
 function mineLabel(nickname: string, autoNickname: string): string {
@@ -238,6 +253,10 @@ export default function Overlay({ onClose }: OverlayProps) {
   const uploadAbortRef = useRef<AbortController | null>(null);
   const blobsRef = useRef<Map<string, BlobEntry>>(new Map());
   const loadsRef = useRef<Map<string, Promise<BlobEntry | null>>>(new Map());
+  // 자동 잠금 유예 — 파일 선택창·다운로드를 여는 동안의 hidden/blur/pagehide 를 무시합니다.
+  const lockGuardRef = useRef(createLockGuard());
+  const pickerReturnTimerRef = useRef<number | null>(null);
+  const pendingLockTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -267,6 +286,13 @@ export default function Overlay({ onClose }: OverlayProps) {
     setLightbox(null);
   }, []);
 
+  /** 잠금 유예 상태와 예약 타이머를 모두 되돌립니다. */
+  const resetLockGuard = useCallback(() => {
+    lockGuardRef.current.reset();
+    stopTimer(pickerReturnTimerRef);
+    stopTimer(pendingLockTimerRef);
+  }, []);
+
   /** WebSocket 닫고 평문 메시지·파생 키·세션 참조·첨부 미리보기를 모두 비웁니다. */
   const wipeSecrets = useCallback(() => {
     const socket = socketRef.current;
@@ -288,6 +314,7 @@ export default function Overlay({ onClose }: OverlayProps) {
     uploadAbortRef.current = null;
     uploadQueueRef.current = [];
     uploadFailedRef.current = false;
+    resetLockGuard();
     setPending(null);
     clearAttachmentCache();
     // 평문 배열을 비우고 참조를 끊습니다. (파생 CryptoKey 도 참조를 끊어 GC 대상으로)
@@ -303,7 +330,7 @@ export default function Overlay({ onClose }: OverlayProps) {
     setPushNote("");
     setConfirmStep(0);
     setMineOverrides(new Set());
-  }, [clearAttachmentCache]);
+  }, [clearAttachmentCache, resetLockGuard]);
 
   /** [계산기로 숨기기]·ESC·탭 전환 — 즉시 숨기고 계산기 표시를 0 으로 되돌립니다. */
   const hideToCalculator = useCallback(() => {
@@ -311,7 +338,53 @@ export default function Overlay({ onClose }: OverlayProps) {
     onClose();
   }, [onClose, wipeSecrets]);
 
-  // ESC 키 · 탭/앱 전환(visibilitychange) 시 자동 잠금
+  /** 업로드 중 지연 확인용 예약 잠금을 취소합니다. */
+  const clearPendingLock = useCallback(() => {
+    stopTimer(pendingLockTimerRef);
+  }, []);
+
+  /**
+   * hidden·blur·pagehide 가 들어왔을 때 자동 잠금을 할지 결정합니다.
+   * - 파일 선택창이 열려 있거나 다운로드·선택 직후의 짧은 유예 중이면 유지
+   * - 업로드 중이면 순간적인 깜빡임을 버티고, 진짜로 화면이 숨겨진 채 이어지면 잠금
+   * - 그 밖의 일반 백그라운드 전환(홈 버튼·앱 전환)은 즉시 잠금
+   */
+  const requestAutoLock = useCallback(
+    (reason: LockGuardReason = "visibility") => {
+      const guard = lockGuardRef.current;
+      if (guard.shouldSuppressLock(Date.now())) return;
+      if (reason !== "pagehide" && uploadBusyRef.current) {
+        if (pendingLockTimerRef.current === null) {
+          pendingLockTimerRef.current = window.setTimeout(() => {
+            pendingLockTimerRef.current = null;
+            if (
+              document.visibilityState === "hidden" &&
+              !lockGuardRef.current.isGuarded(Date.now())
+            ) {
+              hideToCalculator();
+            }
+          }, UPLOAD_LOCK_DEFER_MS);
+        }
+        return;
+      }
+      hideToCalculator();
+    },
+    [hideToCalculator],
+  );
+
+  /** 화면이 다시 보일 때 — 파일 선택창에서 돌아왔으면 복귀 유예를 예약합니다. */
+  const handleReturnFromPicker = useCallback(() => {
+    const guard = lockGuardRef.current;
+    if (!guard.noteVisible(Date.now())) return;
+    stopTimer(pickerReturnTimerRef);
+    pickerReturnTimerRef.current = window.setTimeout(() => {
+      pickerReturnTimerRef.current = null;
+      const current = lockGuardRef.current;
+      if (current.isPickerOpen(Date.now())) current.releasePicker(Date.now(), 0);
+    }, PICKER_RETURN_GRACE_MS);
+  }, []);
+
+  // ESC 키 · 탭/앱 전환(visibilitychange·blur·pagehide) 시 자동 잠금 (파일 선택·다운로드 유예 중 제외)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -320,15 +393,32 @@ export default function Overlay({ onClose }: OverlayProps) {
       }
     };
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden") hideToCalculator();
+      if (document.visibilityState === "hidden") {
+        requestAutoLock("visibility");
+        return;
+      }
+      clearPendingLock();
+      handleReturnFromPicker();
+    };
+    const onBlur = () => requestAutoLock("blur");
+    const onPageHide = () => requestAutoLock("pagehide");
+    const onFocus = () => {
+      clearPendingLock();
+      handleReturnFromPicker();
     };
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("pagehide", onPageHide);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [hideToCalculator]);
+  }, [clearPendingLock, handleReturnFromPicker, hideToCalculator, requestAutoLock]);
 
   // 언마운트 때도 흔적을 남기지 않음
   useEffect(() => {
@@ -354,6 +444,9 @@ export default function Overlay({ onClose }: OverlayProps) {
       }
       blobsRef.current.clear();
       loadsRef.current.clear();
+      lockGuardRef.current.reset();
+      stopTimer(pickerReturnTimerRef);
+      stopTimer(pendingLockTimerRef);
       keyRef.current = null;
       sessionRef.current = null;
     };
@@ -657,12 +750,16 @@ export default function Overlay({ onClose }: OverlayProps) {
   /** 복호화된 첨부를 원래 파일 이름으로 기기 저장(다운로드)합니다. */
   const saveAttachment = useCallback(
     async (att: AttachmentMeta) => {
+      // 다운로드를 시작하면 모바일에서 잠깐 blur/숨김이 생길 수 있어 짧은 유예를 겁니다.
+      lockGuardRef.current.noteDownload(Date.now());
       let entry = blobsRef.current.get(att.fileId);
       if (!entry) {
         const loaded = await loadAttachment(att);
         if (!loaded) return;
         entry = loaded;
       }
+      // 복호화를 기다리는 동안에도 유예가 남도록 다시 한 번 연장합니다.
+      lockGuardRef.current.noteDownload(Date.now());
       try {
         const link = document.createElement("a");
         link.href = entry.url;
@@ -835,7 +932,33 @@ export default function Overlay({ onClose }: OverlayProps) {
     }
   }, [uploadOne]);
 
+  /** 파일 선택 완료(change)·취소(cancel) — 선택창 유예를 풀고 짧은 꼬리 유예만 남깁니다. */
+  const releasePickerGuard = useCallback((trailMs: number) => {
+    stopTimer(pickerReturnTimerRef);
+    lockGuardRef.current.releasePicker(Date.now(), trailMs);
+  }, []);
+
+  // 안드로이드 Chrome 은 파일 선택을 취소하면 input 에 cancel 이벤트를 보냅니다.
+  useEffect(() => {
+    if (!session) return;
+    const input = fileInputRef.current;
+    if (!input) return;
+    const onCancel = () => releasePickerGuard(PICKER_RETURN_GRACE_MS);
+    input.addEventListener("cancel", onCancel);
+    return () => input.removeEventListener("cancel", onCancel);
+  }, [session, releasePickerGuard]);
+
+  /** 📎 버튼 — 파일 선택창을 열기 직전에 잠금 유예를 겁니다(선택창이 화면을 가려도 방 유지). */
+  const handleAttachClick = () => {
+    lockGuardRef.current.beginPicker(Date.now());
+    stopTimer(pickerReturnTimerRef);
+    clearPendingLock();
+    fileInputRef.current?.click();
+  };
+
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    // 파일을 고르고 돌아왔습니다 — 선택창 유예를 풀고 업로드가 시작되는 잠깐 동안만 유예를 남깁니다.
+    releasePickerGuard(POST_PICKER_GRACE_MS);
     const picked = event.target.files ? Array.from(event.target.files) : [];
     // 같은 파일을 다시 고를 때도 change 이벤트가 나오게 비운다
     event.target.value = "";
@@ -1003,6 +1126,28 @@ export default function Overlay({ onClose }: OverlayProps) {
   }, []);
 
   const inRoom = session !== null;
+  // 방 안의 사진들 — 크게 보기에서 이전/다음으로 넘길 수 있게 순서대로 모읍니다.
+  const galleryImages = useMemo(
+    () =>
+      messages
+        .filter(
+          (message): message is ChatMessage & { attachment: AttachmentMeta } =>
+            Boolean(message.attachment) &&
+            !message.locked &&
+            attachmentKind(message.attachment!.mime, message.attachment!.name) === "image",
+        )
+        .map((message) => message.attachment),
+    [messages],
+  );
+  const lightboxIndex = lightbox
+    ? galleryImages.findIndex((att) => att.fileId === lightbox.fileId)
+    : -1;
+  const stepLightbox = (delta: number) => {
+    if (lightboxIndex < 0 || galleryImages.length < 2) return;
+    const next =
+      galleryImages[(lightboxIndex + delta + galleryImages.length) % galleryImages.length];
+    setLightbox(next);
+  };
   const hasRoomChips = roomsStatus === "ready" && rooms.length > 0;
   const showManualInput =
     manualRoom || roomsStatus === "error" || (roomsStatus === "ready" && rooms.length === 0);
@@ -1546,7 +1691,7 @@ export default function Overlay({ onClose }: OverlayProps) {
               <button
                 type="button"
                 className="garden-attach-btn"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={handleAttachClick}
                 aria-label="사진·음악·파일 첨부"
                 title="사진·음악·파일 첨부"
                 data-testid="garden-attach-button"
@@ -1635,13 +1780,42 @@ export default function Overlay({ onClose }: OverlayProps) {
           onClick={() => setLightbox(null)}
         >
           <div className="garden-lightbox-inner" onClick={(event) => event.stopPropagation()}>
-            {attachmentViews[lightbox.fileId]?.url ? (
+            {galleryImages.length > 1 && lightboxIndex >= 0 ? (
+              <div className="garden-lightbox-nav">
+                <button
+                  type="button"
+                  onClick={() => stepLightbox(-1)}
+                  aria-label="이전 사진"
+                  data-testid="garden-lightbox-prev"
+                >
+                  ‹ 이전
+                </button>
+                <span className="garden-lightbox-count" data-testid="garden-lightbox-count">
+                  {lightboxIndex + 1} / {galleryImages.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => stepLightbox(1)}
+                  aria-label="다음 사진"
+                  data-testid="garden-lightbox-next"
+                >
+                  다음 ›
+                </button>
+              </div>
+            ) : null}
+            {attachmentViews[lightbox.fileId]?.status === "ready" &&
+            attachmentViews[lightbox.fileId]?.url ? (
               <img
                 className="garden-lightbox-img"
                 src={attachmentViews[lightbox.fileId]?.url}
                 alt={lightbox.name}
+                data-testid="garden-lightbox-img"
               />
-            ) : null}
+            ) : (
+              <div className="garden-lightbox-loading" role="status">
+                🔓 사진 복호화 중…
+              </div>
+            )}
             <div className="garden-lightbox-bar">
               <span className="garden-lightbox-name">
                 {lightbox.name} · {formatFileSize(lightbox.size)}
@@ -1650,6 +1824,8 @@ export default function Overlay({ onClose }: OverlayProps) {
                 type="button"
                 className="garden-att-dl"
                 onClick={() => void saveAttachment(lightbox)}
+                aria-label={`${lightbox.name} 다운로드`}
+                data-testid="garden-lightbox-download"
               >
                 다운로드
               </button>
@@ -1657,6 +1833,8 @@ export default function Overlay({ onClose }: OverlayProps) {
                 type="button"
                 className="garden-lightbox-close"
                 onClick={() => setLightbox(null)}
+                aria-label="닫기"
+                data-testid="garden-lightbox-close"
               >
                 닫기
               </button>
