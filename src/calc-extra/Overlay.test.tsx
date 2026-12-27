@@ -1,17 +1,22 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Overlay from "./Overlay";
 import {
+  MAX_FILE_BYTES,
+  SecretApiError,
+  deleteFile,
+  fetchFile,
   fetchMessages,
   joinRoom,
   listRooms,
   markRead,
   postMessage,
+  uploadFile,
   type RoomInfo,
   type RoomSummary,
 } from "./api";
-import { encryptMessage, deriveRoomKeys } from "./crypto";
+import { encryptFile, encryptMessage, deriveRoomKeys } from "./crypto";
 import { autoNicknameFor, DEVICE_ID_STORAGE_KEY, loadMineOverrides } from "./identity";
 
 vi.mock("./api", async (importOriginal) => {
@@ -23,6 +28,9 @@ vi.mock("./api", async (importOriginal) => {
     fetchMessages: vi.fn(),
     postMessage: vi.fn(),
     markRead: vi.fn(),
+    uploadFile: vi.fn(),
+    fetchFile: vi.fn(),
+    deleteFile: vi.fn(),
   };
 });
 
@@ -504,5 +512,361 @@ describe("시크릿 가든 — 읽음 / 안 읽음 표시", () => {
     const badge = again.querySelector("[data-testid='garden-read']") as HTMLElement;
     expect(badge).toHaveTextContent(/^1$/);
     expect(badge).toHaveAttribute("data-read", "false");
+  });
+});
+
+describe("시크릿 가든 — 사진·음악·파일 첨부(E2EE)", () => {
+  const otherDeviceId = "other-device-0003";
+
+  let blobStore: Map<string, Uint8Array<ArrayBuffer>>;
+  let createdUrls: string[];
+  let revokedUrls: string[];
+  let urlSeq: number;
+  let uploadSeq: number;
+  let sentSeq: number;
+  let clickedAnchors: HTMLAnchorElement[];
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.mocked(listRooms).mockResolvedValue({ ok: true, rooms: [ROOM_SUMMARY] });
+    vi.mocked(joinRoom).mockResolvedValue({ ok: true, room: ROOM_INFO });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [] });
+    vi.mocked(markRead).mockResolvedValue(EMPTY_READS);
+    vi.mocked(deleteFile).mockResolvedValue({ ok: true, deleted: true });
+
+    blobStore = new Map();
+    createdUrls = [];
+    revokedUrls = [];
+    urlSeq = 0;
+    uploadSeq = 0;
+    sentSeq = 0;
+    clickedAnchors = [];
+
+    // jsdom 에는 URL.createObjectURL 이 없어 테스트용으로 갈음한다
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => {
+        const url = `blob:mock-${++urlSeq}`;
+        createdUrls.push(url);
+        return url;
+      }),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((url: string) => {
+        revokedUrls.push(String(url));
+      }),
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push(this);
+    });
+
+    // 암호화된 블롭을 메모리에 저장하는 가짜 서버
+    vi.mocked(uploadFile).mockImplementation(async (_roomId, _authHash, data) => {
+      const file_id = (++uploadSeq).toString(16).padStart(32, "0");
+      blobStore.set(file_id, new Uint8Array(data));
+      return { file_id, size: data.length, created_at: 1_800_000_100 };
+    });
+    vi.mocked(fetchFile).mockImplementation(async (_roomId, fileId) => {
+      const stored = blobStore.get(fileId);
+      if (!stored) {
+        throw new SecretApiError("file_not_found", 404, "파일을 찾을 수 없어요. 방이 폭파되었거나 만료되어 삭제되었어요.");
+      }
+      return new Uint8Array(stored);
+    });
+    vi.mocked(postMessage).mockImplementation(async (_roomId, payload) => ({
+      ok: true,
+      message: {
+        id: `sent-${++sentSeq}`,
+        ciphertext: payload.ciphertext,
+        iv: payload.iv,
+        client_id: payload.client_id,
+        created_at: 1_800_000_200,
+        ...(payload.attachment_file_id
+          ? { attachment: { file_id: payload.attachment_file_id, size: blobStore.get(payload.attachment_file_id)?.length ?? 0 } }
+          : {}),
+      },
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function enterRoom(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: /기남/ }));
+    await user.type(screen.getByLabelText("비밀번호"), "1234");
+    await user.click(screen.getByRole("button", { name: "입장" }));
+    await screen.findByTestId("garden-my-nickname");
+    return window.localStorage.getItem(DEVICE_ID_STORAGE_KEY)!;
+  }
+
+  /** 상대가 보낸 첨부 메시지를 서버 형식(암호문 블롭 + 암호문 메시지)으로 만든다. */
+  async function otherAttachmentMessage(input: {
+    id: string;
+    fileId: string;
+    name: string;
+    mime: string;
+    bytes: Uint8Array<ArrayBuffer>;
+    text?: string;
+  }) {
+    const keys = await deriveRoomKeys("기남", "1234");
+    const blob = await encryptFile(keys.key, input.bytes);
+    blobStore.set(input.fileId, new Uint8Array(blob.data));
+    const encrypted = await encryptMessage(keys.key, {
+      nickname: "게스트 0002",
+      text: input.text ?? "",
+      attachment: {
+        fileId: input.fileId,
+        name: input.name,
+        mime: input.mime,
+        size: input.bytes.length,
+        iv: blob.iv,
+      },
+    });
+    return {
+      id: input.id,
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      client_id: otherDeviceId,
+      created_at: 1_800_000_150,
+      read_by: [otherDeviceId],
+    };
+  }
+
+  function rowOf(element: HTMLElement): HTMLElement {
+    return element.closest("[data-testid='garden-message']") as HTMLElement;
+  }
+
+  it("사진을 보내면 암호화된 블롭만 업로드되고, 말풍선에 미리보기·크게 보기·다운로드·읽음 표시가 뜬다", async () => {
+    const user = userEvent.setup();
+    const view = render(<Overlay onClose={() => {}} />);
+    const deviceId = await enterRoom(user);
+
+    const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+    const file = new File([pngBytes], "강아지.png", { type: "image/png" });
+    await user.upload(screen.getByTestId("garden-file-input"), file);
+
+    await waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+    const [roomId, authHash, uploadedData] = vi.mocked(uploadFile).mock.calls[0];
+    expect(roomId).toBe("기남");
+    expect(authHash).toMatch(/^[0-9a-f]{64}$/);
+    // 원본이 아니라 AES-GCM 암호문(원본 + 16바이트 인증 태그)이 올라간다
+    expect(uploadedData.length).toBe(pngBytes.length + 16);
+    expect(Array.from(uploadedData.slice(0, 4))).not.toEqual([137, 80, 78, 71]);
+
+    const sent = vi.mocked(postMessage).mock.calls[0][1];
+    expect(sent.client_id).toBe(deviceId);
+    expect(sent.attachment_file_id).toMatch(/^[0-9a-f]{32}$/);
+    // 메시지 암호문에는 파일 이름·종류가 평문으로 남지 않는다
+    expect(sent.ciphertext).not.toContain("강아지");
+    expect(sent.ciphertext).not.toContain("image/png");
+
+    // 내가 보낸 사진은 바로 미리보기(서버에서 다시 내려받지 않음)
+    const img = await screen.findByTestId("garden-image");
+    expect(img).toHaveAttribute("alt", "강아지.png");
+    expect(img.getAttribute("src")).toMatch(/^blob:mock-/);
+    expect(vi.mocked(URL.createObjectURL).mock.calls[0][0]).toBeInstanceOf(Blob);
+    expect(fetchFile).not.toHaveBeenCalled();
+
+    const row = rowOf(img);
+    expect(row.dataset.mine).toBe("true");
+    expect(within(row).getByText("강아지.png")).toBeInTheDocument();
+    expect(within(row).getByText("12B")).toBeInTheDocument();
+    expect(within(row).getByTestId("garden-read")).toHaveTextContent(/^1$/);
+    expect(within(row).getByTestId("garden-attachment")).toHaveAttribute("data-kind", "image");
+    // 전송이 끝나면 진행 표시는 사라진다
+    expect(screen.queryByTestId("garden-upload")).not.toBeInTheDocument();
+
+    // 탭하면 크게 보기
+    await user.click(within(row).getByTestId("garden-image-open"));
+    const lightbox = screen.getByTestId("garden-lightbox");
+    expect(within(lightbox).getByRole("img", { name: "강아지.png" })).toBeInTheDocument();
+    await user.click(within(lightbox).getByRole("button", { name: "닫기" }));
+    expect(screen.queryByTestId("garden-lightbox")).not.toBeInTheDocument();
+
+    // 다운로드 버튼 → 원본 파일 이름으로 저장
+    await user.click(within(row).getByTestId("garden-download"));
+    await waitFor(() => expect(clickedAnchors.length).toBe(1));
+    expect(clickedAnchors[0].download).toBe("강아지.png");
+    expect(clickedAnchors[0].href).toBe(img.getAttribute("src"));
+
+    // 첨부 메시지에도 읽음 표시가 똑같이 동작한다
+    const ws = FakeWebSocket.instances.at(-1)!;
+    await act(async () => {
+      ws.emit({ type: "read", reads: {}, read_by: { "sent-1": [deviceId, otherDeviceId] } });
+    });
+    expect(within(row).getByTestId("garden-read")).toHaveTextContent("읽음");
+
+    // 방을 나가면(언마운트) blob URL 을 해제한다
+    view.unmount();
+    expect(revokedUrls).toContain(img.getAttribute("src"));
+  });
+
+  it("상대가 보낸 음악은 복호화해 인라인 재생기로 재생하고, 다운로드하면 원래 파일 이름으로 저장한다", async () => {
+    const audioBytes = new Uint8Array(2048).fill(7);
+    const fileId = "a".repeat(32);
+    const message = await otherAttachmentMessage({
+      id: "audio-1",
+      fileId,
+      name: "봄날의 노래.mp3",
+      mime: "audio/mpeg",
+      bytes: audioBytes,
+    });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [message] });
+
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    const audio = await screen.findByTestId("garden-audio");
+    expect(audio.tagName).toBe("AUDIO");
+    expect(audio).toHaveAttribute("controls");
+    expect(audio.getAttribute("src")).toMatch(/^blob:mock-/);
+    const row = rowOf(audio);
+    expect(row.dataset.mine).toBe("false");
+    expect(within(row).getByText("봄날의 노래.mp3")).toBeInTheDocument();
+    expect(within(row).getByText("2.0KB")).toBeInTheDocument();
+    expect(within(row).queryByTestId("garden-read")).not.toBeInTheDocument();
+    expect(vi.mocked(fetchFile).mock.calls[0][0]).toBe("기남");
+    expect(vi.mocked(fetchFile).mock.calls[0][1]).toBe(fileId);
+    // 받은 메시지도 읽음 처리된다
+    await waitFor(() =>
+      expect(markRead).toHaveBeenCalledWith("기남", expect.objectContaining({ message_id: "audio-1" })),
+    );
+
+    await user.click(within(row).getByTestId("garden-download"));
+    await waitFor(() => expect(clickedAnchors.length).toBe(1));
+    expect(clickedAnchors[0].download).toBe("봄날의 노래.mp3");
+
+    // 계산기로 숨기면 암호화된 미리보기(blob URL)도 메모리에서 해제한다
+    const url = audio.getAttribute("src")!;
+    await user.click(screen.getByRole("button", { name: "계산기로 숨기기" }));
+    expect(revokedUrls).toContain(url);
+  });
+
+  it("일반 파일은 다운로드를 누를 때만 복호화해 원래 파일 이름으로 저장한다", async () => {
+    const pdfBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]);
+    const fileId = "b".repeat(32);
+    const message = await otherAttachmentMessage({
+      id: "file-1",
+      fileId,
+      name: "계약서.pdf",
+      mime: "application/pdf",
+      bytes: pdfBytes,
+    });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [message] });
+
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    const row = rowOf(await screen.findByText("계약서.pdf"));
+    expect(within(row).getByTestId("garden-attachment")).toHaveAttribute("data-kind", "file");
+    expect(within(row).getByText("8B")).toBeInTheDocument();
+    // 목록을 볼 때는 내려받지 않는다
+    expect(fetchFile).not.toHaveBeenCalled();
+
+    await user.click(within(row).getByTestId("garden-download"));
+    await waitFor(() => expect(clickedAnchors.length).toBe(1));
+    expect(fetchFile).toHaveBeenCalledTimes(1);
+    expect(clickedAnchors[0].download).toBe("계약서.pdf");
+    // 복호화된 원본 바이트가 blob 으로 만들어진다
+    const createdBlob = vi.mocked(URL.createObjectURL).mock.calls[0][0] as Blob;
+    expect(createdBlob.size).toBe(pdfBytes.length);
+  });
+
+  it("25MB를 넘는 파일은 업로드하지 않고 한글 안내를 띄운다", async () => {
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    const tooBig = new File([new Uint8Array([1, 2, 3])], "콘서트.mp3", { type: "audio/mpeg" });
+    Object.defineProperty(tooBig, "size", { value: MAX_FILE_BYTES + 1 });
+    await user.upload(screen.getByTestId("garden-file-input"), tooBig);
+
+    expect(
+      await screen.findByText("파일이 너무 커요. 한 파일은 최대 25MB까지 보낼 수 있어요."),
+    ).toBeInTheDocument();
+    expect(uploadFile).not.toHaveBeenCalled();
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(screen.getByTestId("garden-upload")).toHaveAttribute("data-stage", "error");
+
+    await user.click(screen.getByTestId("garden-upload-cancel"));
+    expect(screen.queryByTestId("garden-upload")).not.toBeInTheDocument();
+  });
+
+  it("업로드가 실패하면 한글 오류와 [다시 시도]가 뜨고, 다시 시도하면 전송된다", async () => {
+    vi.mocked(uploadFile).mockRejectedValueOnce(
+      new SecretApiError("network", 0, "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."),
+    );
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    const file = new File([new Uint8Array([1, 2, 3, 4])], "목소리.m4a", { type: "" });
+    await user.upload(screen.getByTestId("garden-file-input"), file);
+
+    const retry = await screen.findByTestId("garden-upload-retry");
+    expect(screen.getByText("서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.")).toBeInTheDocument();
+    expect(screen.queryByTestId("garden-attachment")).not.toBeInTheDocument();
+    expect(deleteFile).not.toHaveBeenCalled();
+
+    await user.click(retry);
+    const audio = await screen.findByTestId("garden-audio");
+    // 확장자(m4a)로 음악임을 알아내 재생기를 만든다
+    expect(rowOf(audio).dataset.mine).toBe("true");
+    expect(within(rowOf(audio)).getByText("목소리.m4a")).toBeInTheDocument();
+    expect(screen.queryByTestId("garden-upload")).not.toBeInTheDocument();
+    expect(uploadFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("첨부를 불러오지 못하면 오류를 보여주고 [다시 불러오기]로 재시도한다", async () => {
+    const audioBytes = new Uint8Array(64).fill(3);
+    const fileId = "c".repeat(32);
+    const message = await otherAttachmentMessage({
+      id: "audio-2",
+      fileId,
+      name: "다시받기.mp3",
+      mime: "audio/mpeg",
+      bytes: audioBytes,
+    });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [message] });
+    vi.mocked(fetchFile).mockRejectedValueOnce(
+      new SecretApiError("network", 0, "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."),
+    );
+
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    const errorBox = await screen.findByTestId("garden-attachment-error");
+    expect(errorBox).toHaveTextContent("서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.");
+    expect(screen.queryByTestId("garden-audio")).not.toBeInTheDocument();
+
+    await user.click(within(errorBox).getByRole("button", { name: "다시 불러오기" }));
+    expect(await screen.findByTestId("garden-audio")).toBeInTheDocument();
+    expect(fetchFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("메시지 저장에 실패하면 붙지 못한 첨부 블롭을 서버에서 정리한다", async () => {
+    vi.mocked(postMessage).mockRejectedValueOnce(new SecretApiError("network", 0, "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."));
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    const file = new File([new Uint8Array([9, 8, 7])], "정리할 파일.txt", { type: "text/plain" });
+    await user.upload(screen.getByTestId("garden-file-input"), file);
+
+    await screen.findByTestId("garden-upload-retry");
+    await waitFor(() => expect(deleteFile).toHaveBeenCalledTimes(1));
+    const [roomId, authHash, fileId] = vi.mocked(deleteFile).mock.calls[0];
+    expect(roomId).toBe("기남");
+    expect(authHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(fileId).toBe(vi.mocked(postMessage).mock.calls[0][1].attachment_file_id);
+    expect(screen.queryByTestId("garden-attachment")).not.toBeInTheDocument();
   });
 });

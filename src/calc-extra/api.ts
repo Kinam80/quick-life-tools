@@ -44,6 +44,15 @@ export interface ReadCursor {
   updated_at?: number;
 }
 
+/** 첨부 파일 한 개의 상한(원본 기준) — 서버 MAX_FILE_BYTES 와 같은 값 */
+export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+export interface UploadedFile {
+  file_id: string;
+  size: number;
+  created_at: number;
+}
+
 /** 읽음 상태 — 참여자별 커서(reads)와 메시지별 읽은 사람(read_by). */
 export interface ReadState {
   reads: Record<string, ReadCursor>;
@@ -160,9 +169,131 @@ export function markRead(
 
 export function postMessage(
   roomId: string,
-  payload: { auth_hash: string; ciphertext: string; iv: string; client_id: string },
+  payload: {
+    auth_hash: string;
+    ciphertext: string;
+    iv: string;
+    client_id: string;
+    /** 첨부 메시지일 때 — 먼저 올린 암호문 블롭의 file_id */
+    attachment_file_id?: string;
+  },
 ): Promise<{ ok: boolean; message: OpaqueMessage }> {
   return request(`/api/secret/rooms/${encodeURIComponent(roomId)}/messages`, jsonInit("POST", payload));
+}
+
+/**
+ * 암호화된 첨부 파일 블롭을 올립니다(application/octet-stream).
+ * XHR 을 쓰는 이유: 25MB 음악 파일도 전송 진행률(onProgress 0~1)을 보여 주기 위해서.
+ */
+export function uploadFile(
+  roomId: string,
+  authHash: string,
+  data: Uint8Array<ArrayBuffer>,
+  options?: { onProgress?: (ratio: number) => void; signal?: AbortSignal },
+): Promise<UploadedFile> {
+  return new Promise((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(new SecretApiError("aborted", 0, "전송을 취소했어요."));
+      return;
+    }
+    const xhr = new XMLHttpRequest();
+    const query = `auth_hash=${encodeURIComponent(authHash)}`;
+    xhr.open("POST", `${SECRET_API_BASE}/api/secret/rooms/${encodeURIComponent(roomId)}/files?${query}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.responseType = "text";
+    if (xhr.upload && options?.onProgress) {
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          options.onProgress?.(Math.min(1, event.loaded / event.total));
+        }
+      };
+    }
+    const onAbort = () => {
+      try {
+        xhr.abort();
+      } catch {
+        /* 이미 끝남 */
+      }
+    };
+    options?.signal?.addEventListener("abort", onAbort, { once: true });
+    const cleanup = () => options?.signal?.removeEventListener("abort", onAbort);
+    xhr.onerror = () => {
+      cleanup();
+      reject(new SecretApiError("network", 0, "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new SecretApiError("aborted", 0, "전송을 취소했어요."));
+    };
+    xhr.onload = () => {
+      cleanup();
+      let body: unknown = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        body = null;
+      }
+      const record = (body ?? {}) as { ok?: unknown; error?: unknown; detail?: unknown; file?: UploadedFile };
+      if (xhr.status >= 200 && xhr.status < 300 && record.ok && record.file) {
+        resolve(record.file);
+        return;
+      }
+      reject(
+        new SecretApiError(
+          String(record.error || "http_error"),
+          xhr.status,
+          String(record.detail || "파일을 보내지 못했어요."),
+        ),
+      );
+    };
+    xhr.send(new Blob([data], { type: "application/octet-stream" }));
+  });
+}
+
+/** 암호화된 첨부 블롭을 내려받습니다(암호문 그대로 — 브라우저에서 복호화). */
+export async function fetchFile(
+  roomId: string,
+  fileId: string,
+  authHash: string,
+): Promise<Uint8Array<ArrayBuffer>> {
+  let response: Response;
+  try {
+    const query = `auth_hash=${encodeURIComponent(authHash)}`;
+    response = await fetch(
+      `${SECRET_API_BASE}/api/secret/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}?${query}`,
+      { cache: "no-store" },
+    );
+  } catch {
+    throw new SecretApiError("network", 0, "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.");
+  }
+  if (!response.ok) {
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+    const detail = (body ?? {}) as { error?: unknown; detail?: unknown };
+    throw new SecretApiError(
+      String(detail.error || "http_error"),
+      response.status,
+      String(detail.detail || "파일을 받지 못했어요."),
+    );
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+/** 메시지에 붙이지 못한(전송 실패로 남은) 첨부 블롭을 서버에서 지웁니다. */
+export function deleteFile(
+  roomId: string,
+  authHash: string,
+  fileId: string,
+): Promise<{ ok: boolean; deleted: boolean }> {
+  const query = `auth_hash=${encodeURIComponent(authHash)}`;
+  return request(
+    `/api/secret/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}?${query}`,
+    { method: "DELETE" },
+  );
 }
 
 export function deleteRoom(

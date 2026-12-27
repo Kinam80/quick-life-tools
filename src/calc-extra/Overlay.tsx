@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent } from "react";
 import "./overlay.css";
 import {
+  MAX_FILE_BYTES,
   SecretApiError,
   createRoom,
+  deleteFile,
   deleteRoom,
+  fetchFile,
   fetchMessages,
   joinRoom,
   listRooms,
@@ -11,12 +14,22 @@ import {
   postMessage,
   secretWsUrl,
   subscribeToPush,
+  uploadFile,
   type OpaqueMessage,
   type ReadState,
   type RoomInfo,
   type RoomSummary,
 } from "./api";
-import { decryptMessage, deriveRoomKeys, encryptMessage, type RoomKeys } from "./crypto";
+import {
+  decryptFile,
+  decryptMessage,
+  deriveRoomKeys,
+  encryptFile,
+  encryptMessage,
+  type AttachmentMeta,
+  type RoomKeys,
+} from "./crypto";
+import { attachmentKind, formatFileSize, guessMime } from "./attachments";
 import {
   autoNicknameFor,
   effectiveNickname,
@@ -70,6 +83,45 @@ interface ChatMessage {
   locked?: boolean;
   /** 이 메시지까지 읽은 참여자 client_id 목록 (서버가 계산) */
   readBy: string[];
+  /** 첨부(사진·음악·파일) 메타 — 암호문 안에서 복호화된 값 */
+  attachment?: AttachmentMeta;
+}
+
+/** 업로드 중인 파일 한 개의 진행 상태 */
+interface PendingUpload {
+  name: string;
+  size: number;
+  stage: "encrypting" | "uploading" | "sending" | "error";
+  /** 업로드 진행률 0~1 (모르면 null) */
+  progress: number | null;
+  error: string;
+}
+
+/** 복호화된 첨부의 미리보기 상태(파일 id 별) */
+interface AttachmentView {
+  status: "loading" | "ready" | "error";
+  url?: string;
+  error?: string;
+}
+
+interface BlobEntry {
+  url: string;
+  bytes: Uint8Array<ArrayBuffer>;
+}
+
+function uploadStageText(pending: PendingUpload): string {
+  switch (pending.stage) {
+    case "encrypting":
+      return "암호화 중…";
+    case "uploading":
+      return pending.progress === null
+        ? "전송 중…"
+        : `전송 중 ${Math.round(pending.progress * 100)}%`;
+    case "sending":
+      return "메시지 전달 중…";
+    default:
+      return "전송 실패";
+  }
 }
 
 function formatTime(ts: number): string {
@@ -110,7 +162,7 @@ async function openMessage(
       readBy,
     };
   }
-  return {
+  const message: ChatMessage = {
     id: raw.id,
     clientId: raw.client_id,
     nickname: opened.nickname.trim(),
@@ -119,6 +171,8 @@ async function openMessage(
     mine: raw.client_id === myClientId,
     readBy,
   };
+  if (opened.attachment) message.attachment = opened.attachment;
+  return message;
 }
 
 export default function Overlay({ onClose }: OverlayProps) {
@@ -163,23 +217,57 @@ export default function Overlay({ onClose }: OverlayProps) {
   // 이 브라우저에서 "내 글"로 직접 표시한 옛 메시지 id (방별 · localStorage 저장)
   const [mineOverrides, setMineOverrides] = useState<Set<string>>(() => new Set());
 
+  // 첨부 파일 — 업로드 진행 상태 / 복호화된 미리보기(blob URL) / 사진 크게 보기
+  const [pending, setPending] = useState<PendingUpload | null>(null);
+  const [attachmentViews, setAttachmentViews] = useState<Record<string, AttachmentView>>({});
+  const [lightbox, setLightbox] = useState<AttachmentMeta | null>(null);
+
   // 메모리에서 지워야 하는 것들(숨기기·탭 전환·언마운트 때 비웁니다)
   const socketRef = useRef<WebSocket | null>(null);
   const keyRef = useRef<CryptoKey | null>(null);
   const sessionRef = useRef<Session | null>(null);
   const messagesRef = useRef<ChatMessage[]>([]);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const draftRef = useRef("");
+  // 첨부 파일 업로드·복호화 캐시(파일 id → blob URL) — URL.revokeObjectURL 로 정리합니다
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadQueueRef = useRef<File[]>([]);
+  const uploadBusyRef = useRef(false);
+  const uploadFailedRef = useRef(false);
+  const uploadGenRef = useRef(0);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const blobsRef = useRef<Map<string, BlobEntry>>(new Map());
+  const loadsRef = useRef<Map<string, Promise<BlobEntry | null>>>(new Map());
 
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
 
   useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  useEffect(() => {
     const scroller = scrollerRef.current;
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
   }, [messages]);
 
-  /** WebSocket 닫고 평문 메시지·파생 키·세션 참조를 모두 비웁니다. */
+  /** 복호화된 첨부 미리보기(blob URL)와 업로드 중 상태를 모두 비웁니다. */
+  const clearAttachmentCache = useCallback(() => {
+    for (const entry of blobsRef.current.values()) {
+      try {
+        URL.revokeObjectURL(entry.url);
+      } catch {
+        /* 이미 해제됨 */
+      }
+    }
+    blobsRef.current.clear();
+    loadsRef.current.clear();
+    setAttachmentViews({});
+    setLightbox(null);
+  }, []);
+
+  /** WebSocket 닫고 평문 메시지·파생 키·세션 참조·첨부 미리보기를 모두 비웁니다. */
   const wipeSecrets = useCallback(() => {
     const socket = socketRef.current;
     socketRef.current = null;
@@ -194,6 +282,14 @@ export default function Overlay({ onClose }: OverlayProps) {
         /* 이미 닫힘 */
       }
     }
+    // 진행 중인 첨부 업로드를 멈추고 대기열·미리보기(blob URL)를 정리합니다.
+    uploadGenRef.current += 1;
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    uploadQueueRef.current = [];
+    uploadFailedRef.current = false;
+    setPending(null);
+    clearAttachmentCache();
     // 평문 배열을 비우고 참조를 끊습니다. (파생 CryptoKey 도 참조를 끊어 GC 대상으로)
     if (messagesRef.current.length > 0) messagesRef.current.length = 0;
     messagesRef.current = [];
@@ -207,7 +303,7 @@ export default function Overlay({ onClose }: OverlayProps) {
     setPushNote("");
     setConfirmStep(0);
     setMineOverrides(new Set());
-  }, []);
+  }, [clearAttachmentCache]);
 
   /** [계산기로 숨기기]·ESC·탭 전환 — 즉시 숨기고 계산기 표시를 0 으로 되돌립니다. */
   const hideToCalculator = useCallback(() => {
@@ -248,6 +344,16 @@ export default function Overlay({ onClose }: OverlayProps) {
       }
       if (messagesRef.current.length > 0) messagesRef.current.length = 0;
       messagesRef.current = [];
+      // 복호화된 첨부 preview(blob URL)도 메모리에서 해제합니다.
+      for (const entry of blobsRef.current.values()) {
+        try {
+          URL.revokeObjectURL(entry.url);
+        } catch {
+          /* 이미 해제됨 */
+        }
+      }
+      blobsRef.current.clear();
+      loadsRef.current.clear();
       keyRef.current = null;
       sessionRef.current = null;
     };
@@ -407,13 +513,13 @@ export default function Overlay({ onClose }: OverlayProps) {
         } else if (record.type === "room_deleted") {
           if (messagesRef.current.length > 0) messagesRef.current.length = 0;
           messagesRef.current = [];
-          setMessages([]);
+          clearAttachmentCache();
           setConnected(false);
           setStatusNote("방이 폭파되었어요. 대화가 모두 삭제되었습니다.");
         }
       };
     },
-    [appendMessage, applyReadState, sendRead],
+    [appendMessage, applyReadState, clearAttachmentCache, sendRead],
   );
 
   const enterRoom = useCallback(
@@ -430,6 +536,12 @@ export default function Overlay({ onClose }: OverlayProps) {
       keyRef.current = keys.key;
       sessionRef.current = current;
       setSession(current);
+      clearAttachmentCache();
+      uploadGenRef.current += 1;
+      uploadAbortRef.current = null;
+      uploadQueueRef.current = [];
+      uploadFailedRef.current = false;
+      setPending(null);
       setMineOverrides(new Set(loadMineOverrides(room.room_id)));
       setFormError("");
       setStatusNote("");
@@ -468,8 +580,279 @@ export default function Overlay({ onClose }: OverlayProps) {
         }
       });
     },
-    [deviceId, openSocket, sendRead],
+    [clearAttachmentCache, deviceId, openSocket, sendRead],
   );
+
+  /** 첨부 암호문 블롭을 서버에서 받아 방 키로 복호화하고 blob URL 미리보기를 만듭니다. */
+  const loadAttachment = useCallback((att: AttachmentMeta): Promise<BlobEntry | null> => {
+    const cached = blobsRef.current.get(att.fileId);
+    if (cached) return Promise.resolve(cached);
+    const inFlight = loadsRef.current.get(att.fileId);
+    if (inFlight) return inFlight;
+    const current = sessionRef.current;
+    const key = keyRef.current;
+    if (!current || !key) return Promise.resolve(null);
+    setAttachmentViews((prev) => ({ ...prev, [att.fileId]: { status: "loading" } }));
+    const promise = (async (): Promise<BlobEntry | null> => {
+      try {
+        const encrypted = await fetchFile(current.room.room_id, att.fileId, current.authHash);
+        if (sessionRef.current !== current || keyRef.current !== key) return null;
+        const plain = await decryptFile(key, encrypted, att.iv);
+        if (!plain) {
+          throw new SecretApiError(
+            "decrypt_failed",
+            0,
+            "파일을 복호화하지 못했어요. 방 비밀번호가 다르거나 파일이 손상되었어요.",
+          );
+        }
+        const blob = new Blob([plain], { type: att.mime || "application/octet-stream" });
+        const url = URL.createObjectURL(blob);
+        if (sessionRef.current !== current || keyRef.current !== key) {
+          URL.revokeObjectURL(url);
+          return null;
+        }
+        const entry: BlobEntry = { url, bytes: plain };
+        blobsRef.current.set(att.fileId, entry);
+        setAttachmentViews((prev) => ({ ...prev, [att.fileId]: { status: "ready", url } }));
+        return entry;
+      } catch (error) {
+        if (sessionRef.current === current) {
+          setAttachmentViews((prev) => ({
+            ...prev,
+            [att.fileId]: {
+              status: "error",
+              error:
+                error instanceof SecretApiError
+                  ? error.detail
+                  : "파일을 불러오지 못했어요. 다시 시도해 주세요.",
+            },
+          }));
+        }
+        return null;
+      } finally {
+        loadsRef.current.delete(att.fileId);
+      }
+    })();
+    loadsRef.current.set(att.fileId, promise);
+    return promise;
+  }, []);
+
+  // 사진·음악은 말풍선이 보이면 바로 복호화해 미리보기·재생기를 띄운다(일반 파일은 다운로드 누를 때).
+  useEffect(() => {
+    if (!session) return;
+    for (const message of messages) {
+      const att = message.attachment;
+      if (!att || message.locked) continue;
+      if (attachmentKind(att.mime, att.name) === "file") continue;
+      if (blobsRef.current.has(att.fileId) || loadsRef.current.has(att.fileId)) continue;
+      if (attachmentViews[att.fileId]) continue; // 실패(error) 표시는 자동 재시도하지 않는다
+      void loadAttachment(att);
+    }
+  }, [session, messages, attachmentViews, loadAttachment]);
+
+  /** 복호화된 첨부를 원래 파일 이름으로 기기 저장(다운로드)합니다. */
+  const saveAttachment = useCallback(
+    async (att: AttachmentMeta) => {
+      let entry = blobsRef.current.get(att.fileId);
+      if (!entry) {
+        const loaded = await loadAttachment(att);
+        if (!loaded) return;
+        entry = loaded;
+      }
+      try {
+        const link = document.createElement("a");
+        link.href = entry.url;
+        link.download = att.name || "file";
+        link.rel = "noopener";
+        link.style.display = "none";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      } catch {
+        /* 다운로드를 시작하지 못함 */
+      }
+    },
+    [loadAttachment],
+  );
+
+  /** 파일 한 개를 암호화 → 업로드 → 첨부 메시지 전송. true(성공) / false(실패) / "cancelled"(취소) */
+  const uploadOne = useCallback(
+    async (file: File, current: Session, key: CryptoKey): Promise<boolean | "cancelled"> => {
+      const name = file.name || "파일";
+      const mime = guessMime(file.type, name);
+      const gen = uploadGenRef.current;
+      const stale = () =>
+        sessionRef.current !== current || keyRef.current !== key || uploadGenRef.current !== gen;
+      if (file.size <= 0) {
+        uploadFailedRef.current = true;
+        setPending({ name, size: 0, stage: "error", progress: null, error: "빈 파일은 보낼 수 없어요." });
+        return false;
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        uploadFailedRef.current = true;
+        setPending({
+          name,
+          size: file.size,
+          stage: "error",
+          progress: null,
+          error: "파일이 너무 커요. 한 파일은 최대 25MB까지 보낼 수 있어요.",
+        });
+        return false;
+      }
+      setPending({ name, size: file.size, stage: "encrypting", progress: null, error: "" });
+      let uploadedId = "";
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const encrypted = await encryptFile(key, bytes);
+        if (stale()) return "cancelled";
+        setPending((prev) => (prev ? { ...prev, stage: "uploading", progress: 0 } : prev));
+        const controller = new AbortController();
+        uploadAbortRef.current = controller;
+        const uploaded = await uploadFile(current.room.room_id, current.authHash, encrypted.data, {
+          onProgress: (ratio) =>
+            setPending((prev) =>
+              prev && prev.stage === "uploading" ? { ...prev, progress: ratio } : prev,
+            ),
+          signal: controller.signal,
+        });
+        uploadAbortRef.current = null;
+        uploadedId = uploaded.file_id;
+        if (stale()) {
+          void deleteFile(current.room.room_id, current.authHash, uploadedId).catch(() => undefined);
+          return "cancelled";
+        }
+        setPending((prev) => (prev ? { ...prev, stage: "sending", progress: 1 } : prev));
+        const caption = draftRef.current.trim().slice(0, MESSAGE_MAX);
+        const attachment: AttachmentMeta = {
+          fileId: uploaded.file_id,
+          name,
+          mime,
+          size: file.size,
+          iv: encrypted.iv,
+        };
+        const encryptedMessage = await encryptMessage(key, {
+          nickname: current.nickname,
+          text: caption,
+          attachment,
+        });
+        if (stale()) {
+          void deleteFile(current.room.room_id, current.authHash, uploadedId).catch(() => undefined);
+          return "cancelled";
+        }
+        let response;
+        try {
+          response = await postMessage(current.room.room_id, {
+            auth_hash: current.authHash,
+            ciphertext: encryptedMessage.ciphertext,
+            iv: encryptedMessage.iv,
+            client_id: current.clientId,
+            attachment_file_id: uploaded.file_id,
+          });
+        } catch (error) {
+          // 메시지 저장에 실패했으면 붙지 못한 첨부 블롭을 서버에서 정리한다
+          void deleteFile(current.room.room_id, current.authHash, uploadedId).catch(() => undefined);
+          throw error;
+        }
+        if (stale()) return "cancelled";
+        // 방금 보낸 사진·음악은 이미 가진 원본 바이트로 바로 미리보기를 만든다(다시 내려받지 않음).
+        if (attachmentKind(mime, name) !== "file" && !blobsRef.current.has(attachment.fileId)) {
+          try {
+            const previewUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+            blobsRef.current.set(attachment.fileId, { url: previewUrl, bytes });
+            setAttachmentViews((prev) => ({ ...prev, [attachment.fileId]: { status: "ready", url: previewUrl } }));
+          } catch {
+            /* 미리보기 생성 실패 시 서버에서 다시 받아온다 */
+          }
+        }
+        appendMessage({
+          id: response.message.id,
+          clientId: response.message.client_id,
+          nickname: current.nickname,
+          text: caption,
+          createdAt: response.message.created_at,
+          mine: true,
+          readBy: [],
+          attachment,
+        });
+        if (caption) setDraft("");
+        return true;
+      } catch (error) {
+        if (error instanceof SecretApiError && error.code === "aborted") {
+          setPending(null);
+          return "cancelled";
+        }
+        uploadFailedRef.current = true;
+        const detail =
+          error instanceof SecretApiError ? error.detail : "파일을 보내지 못했어요. 다시 시도해 주세요.";
+        setPending((prev) =>
+          prev
+            ? { ...prev, stage: "error", error: detail }
+            : { name, size: file.size, stage: "error", progress: null, error: detail },
+        );
+        return false;
+      }
+    },
+    [appendMessage],
+  );
+
+  /** 대기열에 담긴 파일을 하나씩 순서대로 보냅니다. 실패하면 그 파일을 앞에 둔 채 멈춰 [다시 시도]를 기다립니다. */
+  const runUploadQueue = useCallback(async () => {
+    if (uploadBusyRef.current || uploadFailedRef.current) return;
+    const current = sessionRef.current;
+    const key = keyRef.current;
+    if (!current || !key) return;
+    uploadBusyRef.current = true;
+    try {
+      while (
+        uploadQueueRef.current.length > 0 &&
+        sessionRef.current === current &&
+        keyRef.current === key
+      ) {
+        const file = uploadQueueRef.current[0];
+        const result = await uploadOne(file, current, key);
+        if (result === true) {
+          uploadQueueRef.current.shift();
+          continue;
+        }
+        if (result === "cancelled") continue; // 취소로 비워졌으면 while 이 끝난다
+        break; // 실패 — 맨 앞 파일 그대로 [다시 시도] 대기
+      }
+      if (uploadQueueRef.current.length === 0) setPending(null);
+    } finally {
+      uploadBusyRef.current = false;
+      if (
+        !uploadFailedRef.current &&
+        uploadQueueRef.current.length > 0 &&
+        sessionRef.current === current &&
+        keyRef.current === key
+      ) {
+        void runUploadQueue();
+      }
+    }
+  }, [uploadOne]);
+
+  const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const picked = event.target.files ? Array.from(event.target.files) : [];
+    // 같은 파일을 다시 고를 때도 change 이벤트가 나오게 비운다
+    event.target.value = "";
+    if (picked.length === 0) return;
+    uploadQueueRef.current.push(...picked);
+    void runUploadQueue();
+  };
+
+  const retryUploads = useCallback(() => {
+    uploadFailedRef.current = false;
+    void runUploadQueue();
+  }, [runUploadQueue]);
+
+  const cancelUploads = useCallback(() => {
+    uploadGenRef.current += 1;
+    uploadQueueRef.current = [];
+    uploadFailedRef.current = false;
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    setPending(null);
+  }, []);
 
   const handleCreate = async (event: FormEvent) => {
     event.preventDefault();
@@ -622,6 +1005,116 @@ export default function Overlay({ onClose }: OverlayProps) {
   const selectedRoom = !manualRoom && hasRoomChips && joinRoomId
     ? rooms.find((room) => room.room_id === joinRoomId) || null
     : null;
+
+  /** 말풍선 안 첨부 카드 — 사진 미리보기 / 음악 재생기 / 일반 파일 + 다운로드 버튼 */
+  const renderAttachment = (att: AttachmentMeta) => {
+    const kind = attachmentKind(att.mime, att.name);
+    const view = attachmentViews[att.fileId];
+    const sizeText = formatFileSize(att.size);
+    const downloadButton = (label = "다운로드") => (
+      <button
+        type="button"
+        className="garden-att-dl"
+        onClick={() => void saveAttachment(att)}
+        aria-label={`${att.name} ${label}`}
+        data-testid="garden-download"
+      >
+        {label}
+      </button>
+    );
+    const errorBox = view?.status === "error" ? (
+      <div className="garden-att-error" role="alert" data-testid="garden-attachment-error">
+        <span>{view.error}</span>
+        <button
+          type="button"
+          className="garden-link-btn"
+          onClick={() => void loadAttachment(att)}
+        >
+          다시 불러오기
+        </button>
+      </div>
+    ) : null;
+    if (kind === "image") {
+      return (
+        <>
+          <div className="garden-att-card garden-att-image">
+            {view?.status === "ready" && view.url ? (
+              <button
+                type="button"
+                className="garden-att-thumb"
+                onClick={() => setLightbox(att)}
+                aria-label={`사진 크게 보기: ${att.name}`}
+                data-testid="garden-image-open"
+              >
+                <img src={view.url} alt={att.name} data-testid="garden-image" />
+              </button>
+            ) : (
+              errorBox ?? (
+                <div className="garden-att-loading" role="status">
+                  🔓 사진 복호화 중…
+                </div>
+              )
+            )}
+          </div>
+          <div className="garden-att-foot">
+            <span className="garden-att-name">{att.name}</span>
+            <span className="garden-att-size">{sizeText}</span>
+            {downloadButton()}
+          </div>
+        </>
+      );
+    }
+    if (kind === "audio") {
+      return (
+        <div className="garden-att-card garden-att-audio">
+          <div className="garden-att-head">
+            <span className="garden-att-icon" aria-hidden="true">
+              🎵
+            </span>
+            <div className="garden-att-info">
+              <span className="garden-att-name">{att.name}</span>
+              <span className="garden-att-size">{sizeText}</span>
+            </div>
+            {downloadButton()}
+          </div>
+          {view?.status === "ready" && view.url ? (
+            <audio
+              className="garden-audio"
+              controls
+              preload="metadata"
+              src={view.url}
+              data-testid="garden-audio"
+            />
+          ) : (
+            errorBox ?? (
+              <div className="garden-att-loading" role="status">
+                🔓 음악 복호화 중…
+              </div>
+            )
+          )}
+        </div>
+      );
+    }
+    return (
+      <div className="garden-att-card garden-att-file">
+        <span className="garden-att-icon" aria-hidden="true">
+          📄
+        </span>
+        <div className="garden-att-info">
+          <span className="garden-att-name">{att.name}</span>
+          <span className="garden-att-size">{sizeText}</span>
+        </div>
+        {view?.status === "loading" ? (
+          <button type="button" className="garden-att-dl" disabled aria-label={`${att.name} 다운로드`} data-testid="garden-download">
+            받는 중…
+          </button>
+        ) : (
+          downloadButton()
+        )}
+        {errorBox}
+      </div>
+    );
+  };
 
   return (
     <div className="garden-backdrop" role="dialog" aria-modal="true" aria-label="시크릿 가든">
@@ -968,7 +1461,16 @@ export default function Overlay({ onClose }: OverlayProps) {
                           </button>
                         ) : null}
                       </div>
-                      <div className="garden-msg-text">{message.text}</div>
+                      {message.attachment && !message.locked ? (
+                        <div
+                          className="garden-att"
+                          data-testid="garden-attachment"
+                          data-kind={attachmentKind(message.attachment.mime, message.attachment.name)}
+                        >
+                          {renderAttachment(message.attachment)}
+                        </div>
+                      ) : null}
+                      {message.text ? <div className="garden-msg-text">{message.text}</div> : null}
                     </div>
                   );
                 })
@@ -986,7 +1488,67 @@ export default function Overlay({ onClose }: OverlayProps) {
               </p>
             ) : null}
 
+            {pending ? (
+              <div className="garden-upload" role="status" data-testid="garden-upload" data-stage={pending.stage}>
+                <div className="garden-upload-row">
+                  <span className="garden-upload-name">📎 {pending.name}</span>
+                  <span className="garden-upload-meta">
+                    {formatFileSize(pending.size)} · {uploadStageText(pending)}
+                  </span>
+                </div>
+                {pending.stage === "uploading" ? (
+                  <div
+                    className="garden-progress"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round((pending.progress ?? 0) * 100)}
+                  >
+                    <div
+                      className="garden-progress-bar"
+                      style={{ width: `${Math.round((pending.progress ?? 0) * 100)}%` }}
+                    />
+                  </div>
+                ) : null}
+                {pending.stage === "error" ? (
+                  <p className="garden-upload-error" role="alert">
+                    {pending.error}
+                  </p>
+                ) : null}
+                <div className="garden-upload-actions">
+                  {pending.stage === "error" ? (
+                    <button type="button" className="garden-link-btn" onClick={retryUploads} data-testid="garden-upload-retry">
+                      다시 시도
+                    </button>
+                  ) : null}
+                  <button type="button" className="garden-link-btn" onClick={cancelUploads} data-testid="garden-upload-cancel">
+                    취소
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             <form className="garden-composer" onSubmit={handleSend} aria-label="메시지 보내기">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="garden-file-input"
+                aria-label="사진·음악·파일 선택"
+                data-testid="garden-file-input"
+                tabIndex={-1}
+                onChange={handleFileInputChange}
+              />
+              <button
+                type="button"
+                className="garden-attach-btn"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="사진·음악·파일 첨부"
+                title="사진·음악·파일 첨부"
+                data-testid="garden-attach-button"
+              >
+                <span aria-hidden="true">📎</span>
+              </button>
               <input
                 type="text"
                 value={draft}
@@ -1059,6 +1621,45 @@ export default function Overlay({ onClose }: OverlayProps) {
           </>
         )}
       </div>
+      {lightbox ? (
+        <div
+          className="garden-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`사진 크게 보기: ${lightbox.name}`}
+          data-testid="garden-lightbox"
+          onClick={() => setLightbox(null)}
+        >
+          <div className="garden-lightbox-inner" onClick={(event) => event.stopPropagation()}>
+            {attachmentViews[lightbox.fileId]?.url ? (
+              <img
+                className="garden-lightbox-img"
+                src={attachmentViews[lightbox.fileId]?.url}
+                alt={lightbox.name}
+              />
+            ) : null}
+            <div className="garden-lightbox-bar">
+              <span className="garden-lightbox-name">
+                {lightbox.name} · {formatFileSize(lightbox.size)}
+              </span>
+              <button
+                type="button"
+                className="garden-att-dl"
+                onClick={() => void saveAttachment(lightbox)}
+              >
+                다운로드
+              </button>
+              <button
+                type="button"
+                className="garden-lightbox-close"
+                onClick={() => setLightbox(null)}
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

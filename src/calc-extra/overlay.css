@@ -566,6 +566,334 @@
   font-size: 14px;
 }
 
+/* ------------------------------------------------- 첨부(사진·음악·파일) 보내기·미리보기 */
+.garden-composer {
+  position: relative;
+}
+
+/* 파일 선택칸은 화면에서 보이지 않게 두되(📎 버튼이 대신 누름), 라벨/테스트에서 찾을 수 있게 */
+.garden-composer .garden-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.garden-attach-btn {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #f4faf7;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.garden-attach-btn:active {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.garden-upload {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 12.5px;
+  color: #eaf5f0;
+}
+
+.garden-upload-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.garden-upload-name {
+  min-width: 0;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.garden-upload-meta {
+  flex: none;
+  color: rgba(238, 244, 241, 0.7);
+}
+
+.garden-progress {
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.garden-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #2fbd8c, #6fe3b6);
+  transition: width 0.15s linear;
+}
+
+.garden-upload-error {
+  margin: 0;
+  color: #ffb4a8;
+  font-size: 12.5px;
+  line-height: 1.45;
+  word-break: keep-all;
+}
+
+.garden-upload-actions {
+  display: flex;
+  gap: 14px;
+  justify-content: flex-end;
+}
+
+.garden-upload-actions .garden-link-btn {
+  align-self: auto;
+  min-height: 30px;
+}
+
+.garden-att {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-width: 100%;
+}
+
+.garden-att-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 260px;
+  padding: 8px;
+  border-radius: 16px 16px 16px 4px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f4faf7;
+}
+
+.garden-msg.mine .garden-att-card {
+  border-radius: 16px 16px 4px 16px;
+  background: linear-gradient(145deg, #2fbd8c, #1f8f6b);
+  color: #05221a;
+}
+
+.garden-msg:not(.mine) .garden-att-card {
+  border-left: 3px solid var(--sender-color, rgba(255, 255, 255, 0.25));
+}
+
+.garden-att-image {
+  padding: 4px;
+}
+
+.garden-att-thumb {
+  display: block;
+  max-width: 240px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.garden-att-thumb img {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  object-fit: cover;
+}
+
+.garden-att-loading {
+  padding: 14px 10px;
+  font-size: 12.5px;
+  text-align: center;
+  opacity: 0.8;
+}
+
+.garden-att-error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  font-size: 12px;
+  color: #ffb4a8;
+  word-break: keep-all;
+}
+
+.garden-msg.mine .garden-att-error {
+  color: #6b1f12;
+}
+
+.garden-att-error .garden-link-btn {
+  min-height: 30px;
+  align-self: flex-start;
+  color: inherit;
+}
+
+.garden-att-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.garden-att-file {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.garden-att-file .garden-att-error {
+  flex-basis: 100%;
+}
+
+.garden-att-icon {
+  flex: none;
+  font-size: 22px;
+  line-height: 1;
+}
+
+.garden-att-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.garden-att-name {
+  max-width: 150px;
+  font-size: 13.5px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.garden-att-size {
+  font-size: 11.5px;
+  opacity: 0.75;
+}
+
+.garden-att-dl {
+  flex: none;
+  align-self: center;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.12);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.garden-att-dl:disabled {
+  opacity: 0.6;
+}
+
+.garden-msg.mine .garden-att-dl {
+  border-color: rgba(5, 34, 26, 0.35);
+  background: rgba(5, 34, 26, 0.12);
+}
+
+.garden-att-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.garden-att-foot .garden-att-name {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+
+.garden-att-foot .garden-att-size {
+  flex: none;
+}
+
+.garden-audio {
+  width: 100%;
+  min-width: 200px;
+  height: 36px;
+}
+
+.garden-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(2, 10, 8, 0.9);
+}
+
+.garden-lightbox-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.garden-lightbox-img {
+  max-width: 100%;
+  max-height: 76dvh;
+  border-radius: 12px;
+  background: #000;
+  object-fit: contain;
+}
+
+.garden-lightbox-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #f4faf7;
+  font-size: 12.5px;
+}
+
+.garden-lightbox-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.garden-lightbox-close {
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 9px;
+  background: transparent;
+  color: #f4faf7;
+  font-weight: 700;
+  cursor: pointer;
+}
+
 @media (min-width: 560px) {
   .garden-backdrop {
     align-items: center;

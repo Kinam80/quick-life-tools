@@ -56,4 +56,76 @@ describe("시크릿 가든 E2EE (Web Crypto)", () => {
     expect(raw).toBeNull(); // 추출 불가 키
     expect(keys.authHash).not.toContain("pw");
   });
+
+  it("첨부 파일 바이트를 방 키로 AES-GCM 암호화하고 같은 키로만 복호화한다", async () => {
+    const { decryptFile, deriveRoomKeys, encryptFile } = await import("./crypto");
+    const alice = await deriveRoomKeys("비밀정원", "1234");
+    const bob = await deriveRoomKeys("비밀정원", "1234");
+    const stranger = await deriveRoomKeys("비밀정원", "9999");
+    const original = new Uint8Array([0, 1, 2, 3, 250, 251, 252, 253]);
+    const encrypted = await encryptFile(alice.key, original);
+    // AES-GCM: 암호문 = 원본 + 16바이트 인증 태그, IV 는 매번 새 무작위 값
+    expect(encrypted.data.length).toBe(original.length + 16);
+    expect(Array.from(encrypted.data.slice(0, original.length))).not.toEqual(Array.from(original));
+    expect(encrypted.iv).toBeTruthy();
+
+    const decrypted = await decryptFile(bob.key, encrypted.data, encrypted.iv);
+    expect(decrypted && Array.from(decrypted)).toEqual(Array.from(original));
+    expect(await decryptFile(stranger.key, encrypted.data, encrypted.iv)).toBeNull();
+
+    // 한 바이트라도 변조되면 복호화되지 않는다(인증 태그)
+    const tampered = new Uint8Array(encrypted.data);
+    tampered[0] ^= 0xff;
+    expect(await decryptFile(bob.key, tampered, encrypted.iv)).toBeNull();
+  });
+
+  it("첨부 메타가 있는 메시지는 본문 없이도 암호화·복호화되고 이름·종류·크기·IV 가 그대로 돌아온다", async () => {
+    const { decryptMessage, deriveRoomKeys, encryptMessage } = await import("./crypto");
+    const keys = await deriveRoomKeys("비밀정원", "1234");
+    const attachment = {
+      fileId: "a".repeat(32),
+      name: "봄날의 노래.mp3",
+      mime: "audio/mpeg",
+      size: 3_200_000,
+      iv: "aXYtaXYtaXYtaXYt",
+    };
+    const encrypted = await encryptMessage(keys.key, {
+      nickname: "기남",
+      text: "",
+      attachment,
+    });
+    // 파일 이름·종류는 암호문에 평문으로 남지 않는다
+    expect(encrypted.ciphertext).not.toContain("봄날");
+    expect(atob(encrypted.ciphertext)).not.toContain("audio");
+
+    const opened = await decryptMessage(keys.key, encrypted.ciphertext, encrypted.iv);
+    expect(opened).toEqual({ nickname: "기남", text: "", attachment });
+  });
+
+  it("첨부 메타가 깨져 있으면 첨부는 없는 것으로 보고, 본문도 비면 메시지를 버린다", async () => {
+    const { bytesToBase64, decryptMessage, deriveRoomKeys } = await import("./crypto");
+    const keys = await deriveRoomKeys("비밀정원", "1234");
+    const encoder = new TextEncoder();
+    const seal = async (payload: unknown) => {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const encrypted = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv },
+        keys.key,
+        encoder.encode(JSON.stringify(payload)),
+      );
+      return { ciphertext: bytesToBase64(new Uint8Array(encrypted)), iv: bytesToBase64(iv) };
+    };
+    const brokenAttachment = { file_id: "../../secret_garden.json", name: "x", mime: "x", size: 1, iv: "abc" };
+
+    // 첨부만 있고 메타가 잘못됐으면 null
+    const onlyBroken = await seal({ nickname: "a", text: "", attachment: brokenAttachment });
+    expect(await decryptMessage(keys.key, onlyBroken.ciphertext, onlyBroken.iv)).toBeNull();
+
+    // 본문이 있으면 첨부만 버리고 본문은 그대로 살린다(옛 메시지처럼)
+    const withText = await seal({ nickname: "a", text: "본문만 남는다", attachment: brokenAttachment });
+    expect(await decryptMessage(keys.key, withText.ciphertext, withText.iv)).toEqual({
+      nickname: "a",
+      text: "본문만 남는다",
+    });
+  });
 });
