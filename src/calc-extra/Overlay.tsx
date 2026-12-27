@@ -471,13 +471,15 @@ export default function Overlay({ onClose }: OverlayProps) {
         return;
       }
       socketRef.current = socket;
+      // 방 폭파로 닫힌 연결이면 뒤따라 오는 onclose 가 폭파 안내를 덮어쓰지 않게 합니다.
+      let roomDeleted = false;
       socket.onopen = () => {
         if (socketRef.current === socket) setConnected(true);
       };
       socket.onclose = () => {
         if (socketRef.current !== socket) return;
         setConnected(false);
-        if (sessionRef.current === current) {
+        if (!roomDeleted && sessionRef.current === current) {
           setStatusNote("실시간 연결이 끊겼어요. 새 메시지는 다시 입장하면 볼 수 있어요.");
         }
       };
@@ -511,9 +513,11 @@ export default function Overlay({ onClose }: OverlayProps) {
         } else if (record.type === "read") {
           applyReadState({ read_by: (record.read_by ?? {}) as Record<string, string[]> });
         } else if (record.type === "room_deleted") {
+          roomDeleted = true;
           if (messagesRef.current.length > 0) messagesRef.current.length = 0;
           messagesRef.current = [];
           clearAttachmentCache();
+          setMessages([]);
           setConnected(false);
           setStatusNote("방이 폭파되었어요. 대화가 모두 삭제되었습니다.");
         }

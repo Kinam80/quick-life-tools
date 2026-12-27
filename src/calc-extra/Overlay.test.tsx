@@ -69,6 +69,10 @@ class FakeWebSocket {
   emit(payload: unknown) {
     this.onmessage?.({ data: JSON.stringify(payload) } as MessageEvent);
   }
+  /** 테스트에서 서버가 연결을 닫은 것처럼(onclose) 만든다. */
+  serverClose() {
+    this.onclose?.();
+  }
 }
 
 const EMPTY_READS = { ok: true, reads: {}, read_by: {} };
@@ -850,6 +854,38 @@ describe("시크릿 가든 — 사진·음악·파일 첨부(E2EE)", () => {
     await user.click(within(errorBox).getByRole("button", { name: "다시 불러오기" }));
     expect(await screen.findByTestId("garden-audio")).toBeInTheDocument();
     expect(fetchFile).toHaveBeenCalledTimes(2);
+  });
+
+  it("상대가 방을 폭파하면 실시간으로 안내하고, 복호화된 첨부·blob URL 도 함께 비운다", async () => {
+    const audioBytes = new Uint8Array(32).fill(5);
+    const fileId = "d".repeat(32);
+    const message = await otherAttachmentMessage({
+      id: "audio-3",
+      fileId,
+      name: "사라질 노래.mp3",
+      mime: "audio/mpeg",
+      bytes: audioBytes,
+    });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [message] });
+
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+    const audio = await screen.findByTestId("garden-audio");
+    const url = audio.getAttribute("src")!;
+
+    const ws = FakeWebSocket.instances.at(-1)!;
+    await act(async () => {
+      ws.emit({ type: "room_deleted" });
+      ws.serverClose();
+    });
+
+    // 대화·첨부 말풍선이 사라지고, 폭파 안내가 연결 끊김 문구로 덮이지 않는다
+    expect(screen.queryByTestId("garden-attachment")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("garden-audio")).not.toBeInTheDocument();
+    expect(screen.getByText("방이 폭파되었어요. 대화가 모두 삭제되었습니다.")).toBeInTheDocument();
+    expect(screen.queryByText(/실시간 연결이 끊겼어요/)).not.toBeInTheDocument();
+    expect(revokedUrls).toContain(url);
   });
 
   it("메시지 저장에 실패하면 붙지 못한 첨부 블롭을 서버에서 정리한다", async () => {
