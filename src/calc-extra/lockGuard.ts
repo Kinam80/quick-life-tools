@@ -20,8 +20,50 @@ export const POST_PICKER_GRACE_MS = 5_000;
 export const DOWNLOAD_GRACE_MS = 8_000;
 /** 업로드 중 순간적인 가시성 깜빡임을 버티고, 진짜 숨김인지 확인하는 시간 */
 export const UPLOAD_LOCK_DEFER_MS = 1_500;
+/** window blur 뒤 진짜 이탈인지 확인하기까지 기다리는 시간 — 소프트 키보드·포커스 이동의 가짜 blur 를 거릅니다 */
+export const BLUR_LOCK_DELAY_MS = 250;
+/** 방·입력칸을 막 누른 직후의 blur 는 같은 화면 안의 전환으로 봅니다 */
+export const BLUR_INTERACTION_GRACE_MS = 1_500;
 
 export type LockGuardReason = "visibility" | "blur" | "pagehide";
+
+/** window blur 가 들어왔을 때 자동 잠금 판단에 쓰는 값들 */
+export interface BlurContext {
+  visibilityState: DocumentVisibilityState;
+  hasFocus: boolean;
+  /** activeElement 가 입력칸(INPUT·TEXTAREA·contentEditable)인가 */
+  editing: boolean;
+  /** 마지막 사용자 조작(pointerdown·touchstart·focusin) 뒤 지난 시간(ms) — 없으면 Infinity */
+  sinceInteractionMs: number;
+}
+
+/**
+ * window blur 뒤 자동 잠금을 할지 판단합니다.
+ *
+ * 모바일(안드로이드 크롬·삼성 인터넷)에서는 방을 누르거나 입력칸에 포커스가 가며
+ * 소프트 키보드가 올라올 때 문서는 아직 visible 인데 window blur 가 튀어 나옵니다.
+ * 예전에는 이 가짜 blur 에 바로 자동 잠금(계산기로 숨기기)이 걸려, 방을 누르자마자
+ * 채팅 화면이 계산기로 튕겨 나갔습니다. 그래서 blur 는 즉시 잠그지 않고:
+ * - 화면이 가려졌으면(hidden) 잠금
+ * - 문서가 아직 포커스를 갖고 있거나, 입력칸에 포커스가 있거나, 방금(1.5초 안) 사용자가
+ *   화면을 누른 직후면 같은 화면 안의 전환으로 보고 잠그지 않음
+ * - 화면은 보이는데 포커스만 정말 다른 창으로 갔으면(데스크톱 창 전환) 잠금
+ */
+export function shouldLockAfterBlur(ctx: BlurContext): boolean {
+  if (ctx.visibilityState === "hidden") return true;
+  if (ctx.hasFocus) return false;
+  if (ctx.editing) return false;
+  if (ctx.sinceInteractionMs < BLUR_INTERACTION_GRACE_MS) return false;
+  return true;
+}
+
+/** 포커스가 입력칸(글을 칠 수 있는 곳)에 있는지 */
+export function isEditableElement(element: Element | null): boolean {
+  if (!element) return false;
+  const tag = element.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA") return true;
+  return (element as HTMLElement).isContentEditable === true;
+}
 
 export interface LockGuard {
   /** 📎 버튼 클릭 — 파일 선택창을 열기 직전에 부릅니다. */

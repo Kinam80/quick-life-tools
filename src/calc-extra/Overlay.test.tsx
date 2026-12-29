@@ -18,6 +18,7 @@ import {
 } from "./api";
 import { encryptFile, encryptMessage, deriveRoomKeys } from "./crypto";
 import { autoNicknameFor, DEVICE_ID_STORAGE_KEY, loadMineOverrides } from "./identity";
+import { DISCONNECTED_NOTE, PING_INTERVAL_MS, RECONNECT_NOTE } from "./realtime";
 
 vi.mock("./api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./api")>();
@@ -55,23 +56,42 @@ const ROOM_SUMMARY: RoomSummary = {
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
   onopen: (() => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
   onerror: (() => void) | null = null;
   onmessage: ((event: MessageEvent) => void) | null = null;
   url: string;
+  readyState = FakeWebSocket.CONNECTING;
+  /** 클라이언트가 보낸 메시지(핑 등) */
+  sent: string[] = [];
   constructor(url: string) {
     this.url = url;
     FakeWebSocket.instances.push(this);
   }
-  close() {}
+  send(data: string) {
+    if (this.readyState !== FakeWebSocket.OPEN) return;
+    this.sent.push(String(data));
+  }
+  close() {
+    this.readyState = FakeWebSocket.CLOSED;
+  }
   /** 테스트에서 서버가 보낸 WebSocket 이벤트를 흉내 낸다. */
   emit(payload: unknown) {
     this.onmessage?.({ data: JSON.stringify(payload) } as MessageEvent);
   }
+  /** 테스트에서 서버가 연결을 받아 준 것처럼(onopen) 만든다. */
+  serverOpen() {
+    this.readyState = FakeWebSocket.OPEN;
+    this.onopen?.();
+  }
   /** 테스트에서 서버가 연결을 닫은 것처럼(onclose) 만든다. */
-  serverClose() {
-    this.onclose?.();
+  serverClose(code = 1006) {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code } as CloseEvent);
   }
 }
 
@@ -1071,14 +1091,43 @@ describe("시크릿 가든 — 파일 선택창 자동 잠금 튕김 수정 · �
     await waitFor(() => expect(screen.queryByTestId("garden-messages")).not.toBeInTheDocument());
   });
 
-  it("일반 상태에서 창 포커스가 빠져도(blur) 자동 잠금된다", async () => {
+  it("일반 상태에서 창 포커스가 빠져도(blur) 화면이 보이고 입력 중이 아니면 잠시 뒤 자동 잠금된다", async () => {
     const onClose = vi.fn();
+    let now = 5_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const user = userEvent.setup();
     render(<Overlay onClose={onClose} />);
     await enterRoom(user);
 
-    fireEvent(window, new Event("blur"));
-    expect(onClose).toHaveBeenCalledTimes(1);
+    now += 5_000; // 마지막 조작("방 누르기·입장")으로부터 1.5초 이상 지남
+    window.dispatchEvent(new Event("blur"));
+    // 바로 잠그지 않고 잠시(250ms) 뒤 진짜 이탈인지 확인합니다
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+  });
+
+  it("방을 누르고 비밀번호칸으로 포커스(소프트 키보드)가 가며 window blur 가 튀어도(화면은 visible) 계산기로 튕기지 않는다", async () => {
+    const onClose = vi.fn();
+    vi.spyOn(document, "hasFocus").mockReturnValue(false); // 키보드가 올라오며 창 포커스를 잃은 상태
+    const user = userEvent.setup();
+    render(<Overlay onClose={onClose} />);
+
+    // 방 목록이 뜨고 방을 누른다 → 비밀번호칸으로 포커스(안드로이드에서는 소프트 키보드가 올라오며 blur 가 튈 수 있음)
+    await user.click(await screen.findByRole("button", { name: /기남/ }));
+    expect(screen.getByLabelText("비밀번호")).toHaveFocus();
+    window.dispatchEvent(new Event("blur"));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 비밀번호를 넣고 입장해 채팅 화면이 올라온 직후에도 마찬가지
+    await user.type(screen.getByLabelText("비밀번호"), "1234");
+    await user.click(screen.getByRole("button", { name: "입장" }));
+    await screen.findByTestId("garden-my-nickname");
+    window.dispatchEvent(new Event("blur"));
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("garden-messages")).toBeInTheDocument();
   });
 
   it("파일 선택을 취소(cancel)하면 잠시(4초) 유예한 뒤 다시 일반 자동 잠금이 동작한다", async () => {
@@ -1226,5 +1275,330 @@ describe("시크릿 가든 — 파일 선택창 자동 잠금 튕김 수정 · �
     expect(onClose).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByTestId("garden-lightbox")).not.toBeInTheDocument());
     expect(screen.queryByTestId("garden-messages")).not.toBeInTheDocument();
+  });
+});
+
+describe("시크릿 가든 — 연결 유지 핑 · 자동 재연결 · 놓친 메시지 따라잡기", () => {
+  const otherDeviceId = "other-device-0005";
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.mocked(listRooms).mockResolvedValue({ ok: true, rooms: [ROOM_SUMMARY] });
+    vi.mocked(joinRoom).mockResolvedValue({ ok: true, room: ROOM_INFO });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [] });
+    vi.mocked(markRead).mockResolvedValue(EMPTY_READS);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  async function enterRoom(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: /기남/ }));
+    await user.type(screen.getByLabelText("비밀번호"), "1234");
+    await user.click(screen.getByRole("button", { name: "입장" }));
+    await screen.findByTestId("garden-my-nickname");
+    // 입장 직후의 비동기 메시지 불러오기·복호화(setMessages)가 끝날 때까지 한 번 비워 둔다
+    await act(async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+    return window.localStorage.getItem(DEVICE_ID_STORAGE_KEY)!;
+  }
+
+  async function encrypted(nickname: string, text: string) {
+    const keys = await deriveRoomKeys("기남", "1234");
+    return encryptMessage(keys.key, { nickname, text });
+  }
+
+  /** 다시 연결이 예약되기까지의 비동기 확인(마이크로태스크)까지 비워 둔 뒤 소켓을 닫는다. */
+  async function closeAndFlush(ws: FakeWebSocket, code = 1006) {
+    await act(async () => {
+      ws.serverClose(code);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+  }
+
+  it("열려 있는 동안 25초마다 ping 을 보내고, pong 응답에는 상태를 바꾸지 않으며, 끊기면 핑을 멈춘다", async () => {
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+    const ws = FakeWebSocket.instances.at(-1)!;
+    vi.useFakeTimers();
+    act(() => ws.serverOpen());
+    expect(screen.getByTestId("garden-connection")).toHaveTextContent("실시간 연결됨");
+
+    act(() => {
+      vi.advanceTimersByTime(PING_INTERVAL_MS - 1);
+    });
+    expect(ws.sent).toEqual([]);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(ws.sent).toEqual(["ping"]);
+    act(() => {
+      vi.advanceTimersByTime(PING_INTERVAL_MS);
+    });
+    expect(ws.sent).toEqual(["ping", "ping"]);
+
+    // 서버의 pong 응답 — 상태 문구·오류 없이 조용히 무시
+    act(() => {
+      ws.emit({ type: "pong" });
+    });
+    expect(screen.getByTestId("garden-connection")).toHaveTextContent("실시간 연결됨");
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // 끊기면 핑을 멈춘다
+    act(() => {
+      ws.serverClose(1006);
+    });
+    act(() => {
+      vi.advanceTimersByTime(PING_INTERVAL_MS);
+    });
+    expect(ws.sent).toEqual(["ping", "ping"]);
+  });
+
+  it("계산기로 숨기면(wipeSecrets) 핑·재연결 예약이 모두 멈춘다", async () => {
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+    const ws = FakeWebSocket.instances.at(-1)!;
+    vi.useFakeTimers();
+    act(() => ws.serverOpen());
+    act(() => {
+      vi.advanceTimersByTime(PING_INTERVAL_MS);
+    });
+    expect(ws.sent).toEqual(["ping"]);
+
+    // 예기치 않게 끊겨 재연결이 예약된 상태에서 계산기로 숨김
+    act(() => ws.serverClose(1006));
+    expect(screen.getByText(RECONNECT_NOTE)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "계산기로 숨기기" }));
+      // 숨기면서 다시 방 목록을 불러오는 비동기 갱신까지 비워 둔다
+      for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(ws.sent).toEqual(["ping"]);
+  });
+
+  it("예상치 못한 종료 뒤 1→2→4→8→10초 백오프로 다시 연결하고, 다시 연결되면 놓친 메시지를 중복 없이 합쳐 읽음 처리한다", async () => {
+    const first = await encrypted("게스트 0002", "처음 메시지");
+    const missed = await encrypted("게스트 0002", "놓친 메시지");
+    const oldRaw = {
+      id: "o-1",
+      ciphertext: first.ciphertext,
+      iv: first.iv,
+      client_id: otherDeviceId,
+      created_at: 1_800_000_100,
+      read_by: [otherDeviceId],
+    };
+    const missedRaw = {
+      id: "o-2",
+      ciphertext: missed.ciphertext,
+      iv: missed.iv,
+      client_id: otherDeviceId,
+      created_at: 1_800_000_300,
+      read_by: [otherDeviceId],
+    };
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [oldRaw] });
+
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+    await screen.findByText("처음 메시지");
+    const ws1 = FakeWebSocket.instances.at(-1)!;
+    vi.useFakeTimers();
+    act(() => ws1.serverOpen());
+    vi.mocked(fetchMessages).mockClear();
+    vi.mocked(markRead).mockClear();
+
+    // 예상치 못한 종료 — 끊김 대신 차분한 "다시 연결 중" 안내
+    act(() => ws1.serverClose(1006));
+    expect(screen.getByTestId("garden-connection")).toHaveTextContent("연결 중…");
+    expect(screen.getByText(RECONNECT_NOTE)).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    // 2차: 바로 못 붙으면 2초
+    await closeAndFlush(FakeWebSocket.instances[1]);
+    act(() => {
+      vi.advanceTimersByTime(1_999);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(3);
+
+    // 3차: 4초
+    await closeAndFlush(FakeWebSocket.instances[2]);
+    act(() => {
+      vi.advanceTimersByTime(4_000);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(4);
+
+    // 4차: 8초
+    await closeAndFlush(FakeWebSocket.instances[3]);
+    act(() => {
+      vi.advanceTimersByTime(7_999);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(4);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(5);
+
+    // 5차: 상한 10초
+    await closeAndFlush(FakeWebSocket.instances[4]);
+    act(() => {
+      vi.advanceTimersByTime(9_999);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(5);
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(6);
+
+    // 이번에는 연결 성공 — 다시 받아온 전체 목록에서 놓친 상대 메시지를 합친다
+    vi.mocked(fetchMessages).mockClear();
+    vi.mocked(fetchMessages).mockResolvedValue({
+      ok: true,
+      room: ROOM_INFO,
+      messages: [oldRaw, missedRaw],
+    });
+    const ws6 = FakeWebSocket.instances[5];
+    await act(async () => {
+      ws6.serverOpen();
+    });
+    vi.useRealTimers();
+    expect(await screen.findByText("놓친 메시지")).toBeInTheDocument();
+
+    // 중복 없이 한 번씩, 시간순으로
+    const rows = screen.getAllByTestId("garden-message");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("처음 메시지");
+    expect(rows[1]).toHaveTextContent("놓친 메시지");
+    expect(screen.getAllByText("처음 메시지")).toHaveLength(1);
+    // 다시 받아온 목록으로 따라잡기 위해 한 번 더 불러온다
+    expect(fetchMessages).toHaveBeenCalledTimes(1);
+    // 놓친 상대 메시지까지 읽음 처리
+    await waitFor(() =>
+      expect(markRead).toHaveBeenCalledWith("기남", expect.objectContaining({ message_id: "o-2" })),
+    );
+    expect(markRead).not.toHaveBeenCalledWith("기남", expect.objectContaining({ message_id: "o-1" }));
+    // 성공하면 안내가 사라지고 연결됨으로 돌아온다
+    expect(screen.queryByText(RECONNECT_NOTE)).not.toBeInTheDocument();
+    expect(screen.getByTestId("garden-connection")).toHaveTextContent("실시간 연결됨");
+  });
+
+  it.each([4403, 4404, 4004]) (
+    "종료 코드 %i 뒤에는 다시 연결하지 않는다",
+    async (code) => {
+      const user = userEvent.setup();
+      render(<Overlay onClose={() => {}} />);
+      await enterRoom(user);
+      const ws = FakeWebSocket.instances.at(-1)!;
+      vi.useFakeTimers();
+      act(() => ws.serverOpen());
+      act(() => ws.serverClose(code));
+      act(() => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(screen.getByText(DISCONNECTED_NOTE)).toBeInTheDocument();
+    },
+  );
+
+  it("방 폭파(room_deleted) 뒤에는 다시 연결하지 않는다", async () => {
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+    const ws = FakeWebSocket.instances.at(-1)!;
+    vi.useFakeTimers();
+    act(() => ws.serverOpen());
+    act(() => {
+      ws.emit({ type: "room_deleted" });
+      ws.serverClose(4004);
+    });
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(screen.getByText("방이 폭파되었어요. 대화가 모두 삭제되었습니다.")).toBeInTheDocument();
+    expect(screen.queryByText(RECONNECT_NOTE)).not.toBeInTheDocument();
+  });
+
+  it("화면이 다시 보이거나(visibilitychange visible) 네트워크가 돌아오면(ononline) 끊긴 소켓을 바로 다시 연결한다", async () => {
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+    const ws1 = FakeWebSocket.instances.at(-1)!;
+    vi.useFakeTimers();
+    act(() => ws1.serverOpen());
+    act(() => ws1.serverClose(1006));
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    // 예약(1초)을 기다리지 않고 화면이 다시 보이면 바로 다시 연결
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    Object.defineProperty(document, "hasFocus", { configurable: true, value: () => true });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    Reflect.deleteProperty(document, "visibilityState");
+    Reflect.deleteProperty(document, "hasFocus");
+
+    // 다시 연결 중에 네트워크가 돌아오면(ononline) 또 바로 다시 연결
+    const ws2 = FakeWebSocket.instances[1];
+    await closeAndFlush(ws2);
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    expect(FakeWebSocket.instances).toHaveLength(3);
+  });
+
+  it("다시 연결한 소켓이 열리지도 못하고 닫혔을 때 방이 이미 사라졌으면(404) 반복 재연결을 멈춘다", async () => {
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+    const ws1 = FakeWebSocket.instances.at(-1)!;
+    vi.useFakeTimers();
+    act(() => ws1.serverOpen());
+
+    act(() => ws1.serverClose(1006));
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    // 브라우저는 핸드셰이크 거절(4404)을 1006 으로 알려 준다 — 방 상태를 확인해 보니 404
+    vi.mocked(fetchMessages).mockRejectedValueOnce(
+      new SecretApiError("room_not_found", 404, "방을 찾을 수 없어요."),
+    );
+    await closeAndFlush(FakeWebSocket.instances[1]);
+    expect(screen.getByText("방이 사라졌어요.")).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(FakeWebSocket.instances).toHaveLength(2);
   });
 });

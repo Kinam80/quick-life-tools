@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  BLUR_INTERACTION_GRACE_MS,
   DOWNLOAD_GRACE_MS,
   PICKER_MAX_OPEN_MS,
   PICKER_NO_HIDE_MS,
   PICKER_RETURN_GRACE_MS,
   POST_PICKER_GRACE_MS,
   createLockGuard,
+  isEditableElement,
+  shouldLockAfterBlur,
 } from "./lockGuard";
 
 describe("시크릿 가든 자동 잠금 유예(lockGuard)", () => {
@@ -86,5 +89,51 @@ describe("시크릿 가든 자동 잠금 유예(lockGuard)", () => {
     guard.reset();
     expect(guard.isGuarded(t0 + 9_001)).toBe(false);
     expect(guard.shouldSuppressLock(t0 + 9_002)).toBe(false);
+  });
+});
+
+describe("window blur 자동 잠금 판단(shouldLockAfterBlur)", () => {
+  const base = {
+    visibilityState: "visible" as DocumentVisibilityState,
+    hasFocus: false,
+    editing: false,
+    sinceInteractionMs: Number.POSITIVE_INFINITY,
+  };
+
+  it("화면이 가려졌으면(hidden) blur 든 아니든 잠근다", () => {
+    expect(shouldLockAfterBlur({ ...base, visibilityState: "hidden" })).toBe(true);
+  });
+
+  it("문서가 아직 포커스를 갖고 있으면 가짜 blur — 잠그지 않는다", () => {
+    expect(shouldLockAfterBlur({ ...base, hasFocus: true })).toBe(false);
+  });
+
+  it("입력칸에 포커스가 있으면(소프트 키보드·방 누름) 잠그지 않는다", () => {
+    expect(shouldLockAfterBlur({ ...base, editing: true })).toBe(false);
+  });
+
+  it("방·버튼을 막 누른 직후(1.5초 안)의 blur 는 잠그지 않는다", () => {
+    expect(shouldLockAfterBlur({ ...base, sinceInteractionMs: 0 })).toBe(false);
+    expect(shouldLockAfterBlur({ ...base, sinceInteractionMs: BLUR_INTERACTION_GRACE_MS - 1 })).toBe(false);
+    expect(shouldLockAfterBlur({ ...base, sinceInteractionMs: BLUR_INTERACTION_GRACE_MS })).toBe(true);
+  });
+
+  it("화면은 보이는데 포커스만 정말 다른 창으로 갔으면 잠근다", () => {
+    expect(shouldLockAfterBlur(base)).toBe(true);
+  });
+
+  it("입력칸 판별", () => {
+    const input = document.createElement("input");
+    const textarea = document.createElement("textarea");
+    const div = document.createElement("div");
+    const editable = document.createElement("div");
+    editable.contentEditable = "true";
+    // jsdom 은 isContentEditable 를 직접 지원하지 않을 수 있어 속성으로 보잔다
+    Object.defineProperty(editable, "isContentEditable", { configurable: true, value: true });
+    expect(isEditableElement(input)).toBe(true);
+    expect(isEditableElement(textarea)).toBe(true);
+    expect(isEditableElement(editable)).toBe(true);
+    expect(isEditableElement(div)).toBe(false);
+    expect(isEditableElement(null)).toBe(false);
   });
 });

@@ -1,12 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent } from "react";
 import "./overlay.css";
 import {
+  BLUR_LOCK_DELAY_MS,
   PICKER_RETURN_GRACE_MS,
   POST_PICKER_GRACE_MS,
   UPLOAD_LOCK_DEFER_MS,
   createLockGuard,
+  isEditableElement,
+  shouldLockAfterBlur,
   type LockGuardReason,
 } from "./lockGuard";
+import {
+  DISCONNECTED_NOTE,
+  PING_INTERVAL_MS,
+  RECONNECT_NOTE,
+  isTerminalCloseCode,
+  mergeMessages,
+  reconnectDelay,
+} from "./realtime";
 import {
   MAX_FILE_BYTES,
   SecretApiError,
@@ -58,6 +69,14 @@ const DEFAULT_SIGNAL = "..";
 function stopTimer(ref: { current: number | null }) {
   if (ref.current !== null) {
     window.clearTimeout(ref.current);
+    ref.current = null;
+  }
+}
+
+/** 예약된 반복 타이머(인터벌)를 지웁니다. */
+function stopInterval(ref: { current: number | null }) {
+  if (ref.current !== null) {
+    window.clearInterval(ref.current);
     ref.current = null;
   }
 }
@@ -257,6 +276,14 @@ export default function Overlay({ onClose }: OverlayProps) {
   const lockGuardRef = useRef(createLockGuard());
   const pickerReturnTimerRef = useRef<number | null>(null);
   const pendingLockTimerRef = useRef<number | null>(null);
+  // window blur 뒤 진짜 이탈인지 확인하는 지연 타이머
+  const blurLockTimerRef = useRef<number | null>(null);
+  // 마지막 사용자 조작 시각 — 방을 막 누른 직후의 가짜 blur 를 거르는 데 씁니다
+  const lastInteractionRef = useRef(0);
+  // 실시간 연결 유지(핑)·자동 재연결 예약 타이머와 즉시 재연결 함수
+  const pingTimerRef = useRef<number | null>(null);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const reconnectNowRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -291,10 +318,19 @@ export default function Overlay({ onClose }: OverlayProps) {
     lockGuardRef.current.reset();
     stopTimer(pickerReturnTimerRef);
     stopTimer(pendingLockTimerRef);
+    stopTimer(blurLockTimerRef);
+  }, []);
+
+  /** 연결 유지 핑·자동 재연결 예약 타이머를 모두 멈춥니다. */
+  const stopRealtimeTimers = useCallback(() => {
+    stopInterval(pingTimerRef);
+    stopTimer(reconnectTimerRef);
   }, []);
 
   /** WebSocket 닫고 평문 메시지·파생 키·세션 참조·첨부 미리보기를 모두 비웁니다. */
   const wipeSecrets = useCallback(() => {
+    stopRealtimeTimers();
+    reconnectNowRef.current = null;
     const socket = socketRef.current;
     socketRef.current = null;
     if (socket) {
@@ -330,7 +366,7 @@ export default function Overlay({ onClose }: OverlayProps) {
     setPushNote("");
     setConfirmStep(0);
     setMineOverrides(new Set());
-  }, [clearAttachmentCache, resetLockGuard]);
+  }, [clearAttachmentCache, resetLockGuard, stopRealtimeTimers]);
 
   /** [계산기로 숨기기]·ESC·탭 전환 — 즉시 숨기고 계산기 표시를 0 으로 되돌립니다. */
   const hideToCalculator = useCallback(() => {
@@ -394,16 +430,43 @@ export default function Overlay({ onClose }: OverlayProps) {
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") {
+        stopTimer(blurLockTimerRef);
         requestAutoLock("visibility");
         return;
       }
       clearPendingLock();
+      stopTimer(blurLockTimerRef);
       handleReturnFromPicker();
+      // 화면이 다시 보일 때 세션은 살아 있는데 소켓이 끊겨 있으면 바로 다시 연결합니다.
+      reconnectNowRef.current?.();
     };
-    const onBlur = () => requestAutoLock("blur");
-    const onPageHide = () => requestAutoLock("pagehide");
+    // window blur 는 바로 잠그지 않습니다. 모바일에서 방을 누르거나 입력칸에 포커스가 갈 때
+    // (소프트 키보드·화면 전환) 문서가 아직 visible 인데 blur 가 튀어 나와, 방을 누르자마자
+    // 계산기로 튕기는 일이 있었습니다. 잠시 뒤에도 진짜로 이탈한 상태인지 확인합니다.
+    const onBlur = () => {
+      stopTimer(blurLockTimerRef);
+      blurLockTimerRef.current = window.setTimeout(() => {
+        blurLockTimerRef.current = null;
+        if (sessionRef.current === null) return;
+        const visible = document.visibilityState !== "hidden";
+        const sinceInteractionMs = Date.now() - lastInteractionRef.current;
+        const lock = shouldLockAfterBlur({
+          visibilityState: document.visibilityState,
+          hasFocus: document.hasFocus(),
+          editing: isEditableElement(document.activeElement),
+          sinceInteractionMs,
+        });
+        if (!lock) return;
+        requestAutoLock(visible ? "blur" : "visibility");
+      }, BLUR_LOCK_DELAY_MS);
+    };
+    const onPageHide = () => {
+      stopTimer(blurLockTimerRef);
+      requestAutoLock("pagehide");
+    };
     const onFocus = () => {
       clearPendingLock();
+      stopTimer(blurLockTimerRef);
       handleReturnFromPicker();
     };
     window.addEventListener("keydown", onKeyDown);
@@ -420,13 +483,41 @@ export default function Overlay({ onClose }: OverlayProps) {
     };
   }, [clearPendingLock, handleReturnFromPicker, hideToCalculator, requestAutoLock]);
 
+  // 방·입력칸을 막 누른 직후의 blur(가짜 이탈)를 거르기 위해 마지막 사용자 조작 시각을 기록합니다.
+  useEffect(() => {
+    const markInteraction = () => {
+      lastInteractionRef.current = Date.now();
+    };
+    window.addEventListener("pointerdown", markInteraction, true);
+    window.addEventListener("touchstart", markInteraction, true);
+    window.addEventListener("focusin", markInteraction, true);
+    return () => {
+      window.removeEventListener("pointerdown", markInteraction, true);
+      window.removeEventListener("touchstart", markInteraction, true);
+      window.removeEventListener("focusin", markInteraction, true);
+    };
+  }, []);
+
+  // 네트워크가 돌아오면 세션이 살아 있는 한 끊겨 있던 소켓을 바로 다시 연결합니다.
+  useEffect(() => {
+    const onOnline = () => reconnectNowRef.current?.();
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, []);
+
   // 언마운트 때도 흔적을 남기지 않음
   useEffect(() => {
     return () => {
+      stopRealtimeTimers();
+      reconnectNowRef.current = null;
       const socket = socketRef.current;
       socketRef.current = null;
       if (socket) {
         try {
+          socket.onopen = null;
+          socket.onmessage = null;
+          socket.onclose = null;
+          socket.onerror = null;
           socket.close();
         } catch {
           /* 이미 닫힘 */
@@ -447,10 +538,11 @@ export default function Overlay({ onClose }: OverlayProps) {
       lockGuardRef.current.reset();
       stopTimer(pickerReturnTimerRef);
       stopTimer(pendingLockTimerRef);
+      stopTimer(blurLockTimerRef);
       keyRef.current = null;
       sessionRef.current = null;
     };
-  }, []);
+  }, [stopRealtimeTimers]);
 
   /** 활성 방 목록(이름·시각만)을 불러옵니다. 마음이 바뀌어 목록이 있으면 입장 탭을 먼저 보여 줍니다. */
   const refreshRooms = useCallback(async (options?: { silent?: boolean }) => {
@@ -547,76 +639,219 @@ export default function Overlay({ onClose }: OverlayProps) {
 
   const openSocket = useCallback(
     (current: Session, key: CryptoKey) => {
+      // 이전 연결·예약된 핑/재연결 타이머를 모두 정리합니다.
+      stopRealtimeTimers();
       const previous = socketRef.current;
       socketRef.current = null;
       if (previous) {
         try {
+          previous.onopen = null;
+          previous.onmessage = null;
+          previous.onclose = null;
+          previous.onerror = null;
           previous.close();
         } catch {
           /* noop */
         }
       }
-      let socket: WebSocket;
-      try {
-        socket = new WebSocket(secretWsUrl(current.room.room_id, current.authHash, current.clientId));
-      } catch {
-        setStatusNote("실시간 연결을 만들지 못했어요.");
-        return;
-      }
-      socketRef.current = socket;
-      // 방 폭파로 닫힌 연결이면 뒤따라 오는 onclose 가 폭파 안내를 덮어쓰지 않게 합니다.
+
+      let attempt = 0;
       let roomDeleted = false;
-      socket.onopen = () => {
-        if (socketRef.current === socket) setConnected(true);
-      };
-      socket.onclose = () => {
-        if (socketRef.current !== socket) return;
-        setConnected(false);
-        if (!roomDeleted && sessionRef.current === current) {
-          setStatusNote("실시간 연결이 끊겼어요. 새 메시지는 다시 입장하면 볼 수 있어요.");
+
+      /** 다시 연결해도 소용없는 상태인가? */
+      const stillAlive = () => sessionRef.current === current && keyRef.current === key && !roomDeleted;
+
+      /** 다시 받아온 전체 메시지를 지금 화면과 id 기준으로 합칩니다(중복 제거 · 시간순). */
+      const syncMissedMessages = async (socket: WebSocket) => {
+        try {
+          const response = await fetchMessages(current.room.room_id, current.authHash);
+          if (socketRef.current !== socket || !stillAlive()) return;
+          const opened = await Promise.all(
+            response.messages.map((raw) => openMessage(raw, key, current.clientId)),
+          );
+          if (socketRef.current !== socket || !stillAlive()) return;
+          const known = new Set(messagesRef.current.map((item) => item.id));
+          const freshPeer = opened.filter(
+            (item) => !known.has(item.id) && item.clientId !== current.clientId,
+          );
+          const merged = mergeMessages(messagesRef.current, opened);
+          messagesRef.current = merged;
+          setMessages(merged);
+          // 다시 연결되는 사이 새로 도착한 상대 메시지까지 읽음 처리합니다.
+          if (freshPeer.length > 0) {
+            const latest = freshPeer.reduce((a, b) => (b.createdAt >= a.createdAt ? b : a));
+            sendRead(current, latest.id);
+          }
+        } catch (error) {
+          if (socketRef.current !== socket || !stillAlive()) return;
+          if (error instanceof SecretApiError && (error.status === 403 || error.status === 404)) {
+            // 그사이 방이 폭파·만료됐거나 인증이 풀렸습니다 — 다시 연결해도 소용없습니다.
+            stopReconnectForGoneRoom(error.status, socket);
+          }
+          /* 그 밖의 오류(네트워크) — 다음 재연결 때 다시 시도합니다 (입장 시 불러온 메시지는 그대로) */
         }
       };
-      socket.onerror = () => {
-        /* onclose 가 뒤따라 상태를 정리합니다 */
+
+      /** 방이 사라졌을 때(404) · 인증이 풀렸을 때(403) 다시 연결을 멈춥니다. */
+      const stopReconnectForGoneRoom = (status: number, socket: WebSocket | null) => {
+        if (!stillAlive()) return;
+        roomDeleted = true; // 반복 재연결·즉시 재연결을 막는 표시
+        stopTimer(reconnectTimerRef);
+        stopInterval(pingTimerRef);
+        setConnected(false);
+        setStatusNote(status === 404 ? "방이 사라졌어요." : DISCONNECTED_NOTE);
+        if (socket && socketRef.current === socket) {
+          try {
+            socket.close();
+          } catch {
+            /* 이미 닫힘 */
+          }
+        }
       };
-      socket.onmessage = (event) => {
-        if (socketRef.current !== socket) return;
-        let data: unknown;
+
+      const scheduleReconnect = () => {
+        if (!stillAlive() || reconnectTimerRef.current !== null) return;
+        const delay = reconnectDelay(attempt);
+        attempt += 1;
+        reconnectTimerRef.current = window.setTimeout(() => {
+          reconnectTimerRef.current = null;
+          connect(true);
+        }, delay);
+      };
+
+      /**
+       * 다시 연결한 소켓이 열리지도 못하고 닫혔을 때(네트워크 문제인지, 방이 사라졌는지):
+       * 브라우저는 핸드셰이크 거절(4403·4404)을 1006 으로 알려 주므로, 방 상태를 한 번 확인해
+       * 방이 정말 없으면 반복 재연결을 멈추고, 살아 있으면 계속 다시 연결합니다.
+       */
+      const probeAndReconnect = async (socket: WebSocket) => {
+        if (socketRef.current !== socket || !stillAlive()) return;
         try {
-          data = JSON.parse(String(event.data));
+          await fetchMessages(current.room.room_id, current.authHash);
+        } catch (error) {
+          if (socketRef.current !== socket || !stillAlive()) return;
+          if (error instanceof SecretApiError && (error.status === 403 || error.status === 404)) {
+            stopReconnectForGoneRoom(error.status, null);
+            return;
+          }
+        }
+        if (socketRef.current !== socket || !stillAlive()) return;
+        scheduleReconnect();
+      };
+
+      const connect = (isReconnect: boolean) => {
+        if (!stillAlive()) return;
+        let socket: WebSocket;
+        try {
+          socket = new WebSocket(secretWsUrl(current.room.room_id, current.authHash, current.clientId));
         } catch {
+          setStatusNote("실시간 연결을 만들지 못했어요.");
           return;
         }
-        if (!data || typeof data !== "object") return;
-        const record = data as {
-          type?: unknown;
-          message?: unknown;
-          reads?: unknown;
-          read_by?: unknown;
-        };
-        if (record.type === "message" && record.message) {
-          const incoming = record.message as OpaqueMessage;
-          void openMessage(incoming, key, current.clientId).then((message) => {
-            if (socketRef.current === socket) appendMessage(message);
-          });
-          // 상대가 보낸 새 메시지를 화면에서 봤으니 읽음으로 알립니다(내 메아리는 제외).
-          if (incoming.client_id && incoming.client_id !== current.clientId) {
-            sendRead(current, incoming.id);
+        socketRef.current = socket;
+        let isOpen = false;
+        let openedOnce = false;
+
+        // 방 폭파로 닫힌 연결이면 뒤따라 오는 onclose 가 폭파 안내를 덮어쓰지 않게 합니다.
+        socket.onopen = () => {
+          if (socketRef.current !== socket) return;
+          isOpen = true;
+          openedOnce = true;
+          attempt = 0;
+          setConnected(true);
+          if (isReconnect) {
+            setStatusNote("");
+            void syncMissedMessages(socket);
           }
-        } else if (record.type === "read") {
-          applyReadState({ read_by: (record.read_by ?? {}) as Record<string, string[]> });
-        } else if (record.type === "room_deleted") {
-          roomDeleted = true;
-          if (messagesRef.current.length > 0) messagesRef.current.length = 0;
-          messagesRef.current = [];
-          clearAttachmentCache();
-          setMessages([]);
+          // Cloudflare Tunnel 이 유휴 WebSocket 을 ~100초 뒤 끊지 않도록 25초마다 핑을 보냅니다.
+          stopInterval(pingTimerRef);
+          pingTimerRef.current = window.setInterval(() => {
+            if (!isOpen || socketRef.current !== socket) return;
+            try {
+              socket.send("ping");
+            } catch {
+              /* 닫힌 소켓 — onclose 가 다시 연결을 맡습니다 */
+            }
+          }, PING_INTERVAL_MS);
+        };
+        socket.onclose = (event: CloseEvent) => {
+          isOpen = false;
+          if (socketRef.current !== socket) return;
+          stopInterval(pingTimerRef);
           setConnected(false);
-          setStatusNote("방이 폭파되었어요. 대화가 모두 삭제되었습니다.");
-        }
+          if (roomDeleted || !stillAlive()) return;
+          if (isTerminalCloseCode(event?.code)) {
+            // 방 인증 실패(4403)·방 없음(4404)·폭파(4004) — 다시 연결해도 소용없음
+            setStatusNote(DISCONNECTED_NOTE);
+            return;
+          }
+          setStatusNote(RECONNECT_NOTE);
+          if (isReconnect && !openedOnce) {
+            void probeAndReconnect(socket);
+            return;
+          }
+          scheduleReconnect();
+        };
+        socket.onerror = () => {
+          /* onclose 가 뒤따라 상태를 정리합니다 */
+        };
+        socket.onmessage = (event) => {
+          if (socketRef.current !== socket) return;
+          let data: unknown;
+          try {
+            data = JSON.parse(String(event.data));
+          } catch {
+            return;
+          }
+          if (!data || typeof data !== "object") return;
+          const record = data as {
+            type?: unknown;
+            message?: unknown;
+            reads?: unknown;
+            read_by?: unknown;
+          };
+          if (record.type === "pong") {
+            /* 핑에 대한 연결 유지 응답 — 조용히 무시합니다 */
+            return;
+          }
+          if (record.type === "message" && record.message) {
+            const incoming = record.message as OpaqueMessage;
+            void openMessage(incoming, key, current.clientId).then((message) => {
+              if (socketRef.current === socket) appendMessage(message);
+            });
+            // 상대가 보낸 새 메시지를 화면에서 봤으니 읽음으로 알립니다(내 메아리는 제외).
+            if (incoming.client_id && incoming.client_id !== current.clientId) {
+              sendRead(current, incoming.id);
+            }
+          } else if (record.type === "read") {
+            applyReadState({ read_by: (record.read_by ?? {}) as Record<string, string[]> });
+          } else if (record.type === "room_deleted") {
+            roomDeleted = true;
+            stopInterval(pingTimerRef);
+            stopTimer(reconnectTimerRef);
+            if (messagesRef.current.length > 0) messagesRef.current.length = 0;
+            messagesRef.current = [];
+            clearAttachmentCache();
+            setMessages([]);
+            setConnected(false);
+            setStatusNote("방이 폭파되었어요. 대화가 모두 삭제되었습니다.");
+          }
+        };
       };
+
+      // 화면이 다시 보이거나(visibilitychange visible) 네트워크가 돌아올 때 — 끊긴 소켓이면 예약을 건너뛰고 바로 다시 연결합니다.
+      const reconnectNow = () => {
+        if (!stillAlive()) return;
+        const existing = socketRef.current;
+        if (existing && (existing.readyState === 0 || existing.readyState === 1)) return;
+        stopTimer(reconnectTimerRef);
+        connect(true);
+      };
+      reconnectNowRef.current = reconnectNow;
+
+      connect(false);
     },
-    [appendMessage, applyReadState, clearAttachmentCache, sendRead],
+    [appendMessage, applyReadState, clearAttachmentCache, sendRead, stopRealtimeTimers],
   );
 
   const enterRoom = useCallback(
