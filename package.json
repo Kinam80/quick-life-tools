@@ -13,6 +13,7 @@
     "deploy:gh-pages": "node scripts/deploy-gh-pages.mjs"
   },
   "dependencies": {
+    "heic2any": "^0.0.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-router-dom": "^7.9.0"

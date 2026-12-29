@@ -4,6 +4,7 @@
  */
 
 import { createRandomId } from "./identity";
+import { PASS_HEADER, loadPassToken, passHeaderValue } from "./pass";
 
 export const SECRET_API_BASE: string =
   ((import.meta.env.VITE_SECRET_API_BASE as string | undefined) ?? "").trim().replace(/\/+$/, "") ||
@@ -13,6 +14,8 @@ export interface RoomInfo {
   room_id: string;
   signal: string;
   ttl_hours: number;
+  /** 출입증(기기 인증) 잠금이 켜져 있는 방인지 — 예전 응답에는 없을 수 있어 선택값 */
+  pass_required?: boolean;
   created_at: number;
   expires_at: number | null;
   created_at_iso: string;
@@ -59,6 +62,31 @@ export interface ReadState {
   read_by: Record<string, string[]>;
 }
 
+/** 허용된 기기 한 대(토큰 해시는 서버가 절대 보내지 않음) */
+export interface GardenPassDevice {
+  device_id: string;
+  created_at: number;
+  created_at_iso: string;
+  last_seen_at: number;
+  last_seen_at_iso: string;
+  current: boolean;
+}
+
+/** 방의 출입증 상태 — 허용 기기 목록·사용 가능한 초대 코드 */
+export interface GardenPassStatus {
+  required: boolean;
+  devices: GardenPassDevice[];
+  open_invites: { expires_at: number; expires_at_iso: string }[];
+  max_devices: number;
+}
+
+export interface CreatedInvite {
+  code: string;
+  ttl_hours: number;
+  expires_at: number;
+  expires_at_iso: string;
+}
+
 export class SecretApiError extends Error {
   code: string;
   status: number;
@@ -77,7 +105,7 @@ export class SecretApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${SECRET_API_BASE}${path}`, init);
+    response = await fetch(`${SECRET_API_BASE}${path}`, withPassHeader(init));
   } catch {
     throw new SecretApiError(
       "network",
@@ -110,6 +138,18 @@ function jsonInit(method: string, payload: unknown): RequestInit {
   };
 }
 
+/**
+ * 이 기기의 출입증 토큰이 있으면 모든 요청에 `X-Garden-Pass` 헤더로 붙인다.
+ * (출입증 잠금이 켜진 방은 이 토큰이 있어야 목록에 보이고 접근이 허용된다)
+ */
+function withPassHeader(init?: RequestInit): RequestInit {
+  const value = passHeaderValue();
+  if (!value) return init ?? {};
+  const headers = new Headers(init?.headers ?? undefined);
+  headers.set(PASS_HEADER, value);
+  return { ...(init ?? {}), headers };
+}
+
 /** 활성 방 목록(이름·생성/만료 시각만) — 입장 화면에서 방을 골라 클릭합니다. */
 export function listRooms(): Promise<{ ok: boolean; rooms: RoomSummary[] }> {
   return request("/api/secret/rooms", { cache: "no-store" });
@@ -134,8 +174,12 @@ export function createRoom(input: {
 export function joinRoom(
   roomId: string,
   authHash: string,
+  passToken: string = "",
 ): Promise<{ ok: boolean; room: RoomInfo }> {
-  return request("/api/secret/rooms/join", jsonInit("POST", { room_id: roomId, auth_hash: authHash }));
+  return request(
+    "/api/secret/rooms/join",
+    jsonInit("POST", { room_id: roomId, auth_hash: authHash, pass_token: passToken }),
+  );
 }
 
 export function fetchMessages(
@@ -200,6 +244,8 @@ export function uploadFile(
     const query = `auth_hash=${encodeURIComponent(authHash)}`;
     xhr.open("POST", `${SECRET_API_BASE}/api/secret/rooms/${encodeURIComponent(roomId)}/files?${query}`);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    const pass = passHeaderValue();
+    if (pass) xhr.setRequestHeader(PASS_HEADER, pass);
     xhr.responseType = "text";
     if (xhr.upload && options?.onProgress) {
       xhr.upload.onprogress = (event) => {
@@ -261,7 +307,7 @@ export async function fetchFile(
     const query = `auth_hash=${encodeURIComponent(authHash)}`;
     response = await fetch(
       `${SECRET_API_BASE}/api/secret/rooms/${encodeURIComponent(roomId)}/files/${encodeURIComponent(fileId)}?${query}`,
-      { cache: "no-store" },
+      withPassHeader({ cache: "no-store" }),
     );
   } catch {
     throw new SecretApiError("network", 0, "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.");
@@ -306,8 +352,98 @@ export function deleteRoom(
 
 export function secretWsUrl(roomId: string, authHash: string, clientId: string): string {
   const base = SECRET_API_BASE.replace(/^http/i, "ws");
-  const query = `auth_hash=${encodeURIComponent(authHash)}&client_id=${encodeURIComponent(clientId)}`;
+  const passToken = loadPassToken(roomId);
+  const pass = passToken ? `&pass_token=${encodeURIComponent(passToken)}` : "";
+  const query = `auth_hash=${encodeURIComponent(authHash)}&client_id=${encodeURIComponent(clientId)}${pass}`;
   return `${base}/api/secret/ws/${encodeURIComponent(roomId)}?${query}`;
+}
+
+// --------------------------------------------------------------- 출입증(기기 인증)
+/** 이 기기를 출입증 기기로 등록하고 방 잠금을 켭니다(잠금이 꺼진 방에서만 비밀번호만으로 가능). */
+export function enablePass(
+  roomId: string,
+  input: { authHash: string; clientId: string; token: string },
+): Promise<{ ok: boolean; room: RoomInfo; pass: GardenPassStatus }> {
+  return request(
+    `/api/secret/rooms/${encodeURIComponent(roomId)}/pass/enable`,
+    jsonInit("POST", {
+      auth_hash: input.authHash,
+      client_id: input.clientId,
+      token: input.token,
+    }),
+  );
+}
+
+/** 방의 출입증 상태(허용 기기 목록) — 잠긴 방은 출입증 토큰이 있어야 보입니다. */
+export function fetchPassStatus(
+  roomId: string,
+  authHash: string,
+  clientId: string,
+): Promise<{ ok: boolean; pass: GardenPassStatus }> {
+  const query = `auth_hash=${encodeURIComponent(authHash)}&client_id=${encodeURIComponent(clientId)}`;
+  return request(`/api/secret/rooms/${encodeURIComponent(roomId)}/pass?${query}`, {
+    cache: "no-store",
+  });
+}
+
+/** 허용된 기기가 1회용 초대 코드를 발급합니다(유효 시간 1~168시간). */
+export function createInvite(
+  roomId: string,
+  input: { authHash: string; clientId: string; ttlHours: number },
+): Promise<{ ok: boolean } & CreatedInvite> {
+  return request(
+    `/api/secret/rooms/${encodeURIComponent(roomId)}/pass/invites`,
+    jsonInit("POST", {
+      auth_hash: input.authHash,
+      client_id: input.clientId,
+      ttl_hours: input.ttlHours,
+    }),
+  );
+}
+
+/** 1회용 초대 코드를 이 기기의 출입증 토큰으로 바꿉니다(코드는 한 번 쓰면 사라짐). */
+export function redeemInvite(input: {
+  code: string;
+  clientId: string;
+  token: string;
+}): Promise<{ ok: boolean; room_id: string; room: RoomInfo }> {
+  return request(
+    "/api/secret/pass/redeem",
+    jsonInit("POST", {
+      code: input.code,
+      client_id: input.clientId,
+      token: input.token,
+    }),
+  );
+}
+
+/** 다른 기기의 출입증을 회수합니다(지금 쓰는 기기·마지막 기기는 회수 불가). */
+export function revokePassDevice(
+  roomId: string,
+  input: { authHash: string; clientId: string; targetDeviceId: string },
+): Promise<{ ok: boolean; pass: GardenPassStatus }> {
+  return request(
+    `/api/secret/rooms/${encodeURIComponent(roomId)}/pass/revoke`,
+    jsonInit("POST", {
+      auth_hash: input.authHash,
+      client_id: input.clientId,
+      target_device_id: input.targetDeviceId,
+    }),
+  );
+}
+
+/** (비상용) 허용된 기기가 방 잠금을 해제합니다. 등록 기기 목록은 남습니다. */
+export function disablePass(
+  roomId: string,
+  input: { authHash: string; clientId: string },
+): Promise<{ ok: boolean; room: RoomInfo; pass: GardenPassStatus }> {
+  return request(
+    `/api/secret/rooms/${encodeURIComponent(roomId)}/pass/disable`,
+    jsonInit("POST", {
+      auth_hash: input.authHash,
+      client_id: input.clientId,
+    }),
+  );
 }
 
 /**
@@ -365,11 +501,13 @@ export async function subscribeToPush(
     }
     const response = await fetch(
       `${SECRET_API_BASE}/api/secret/rooms/${encodeURIComponent(roomId)}/push-subscribe`,
-      jsonInit("POST", {
-        auth_hash: authHash,
-        client_id: clientId,
-        subscription: subscription.toJSON(),
-      }),
+      withPassHeader(
+        jsonInit("POST", {
+          auth_hash: authHash,
+          client_id: clientId,
+          subscription: subscription.toJSON(),
+        }),
+      ),
     );
     return response.ok;
   } catch {

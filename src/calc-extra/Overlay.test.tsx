@@ -5,20 +5,33 @@ import Overlay from "./Overlay";
 import {
   MAX_FILE_BYTES,
   SecretApiError,
+  createInvite,
   deleteFile,
+  disablePass,
+  enablePass,
   fetchFile,
   fetchMessages,
+  fetchPassStatus,
   joinRoom,
   listRooms,
   markRead,
   postMessage,
+  redeemInvite,
+  revokePassDevice,
   uploadFile,
   type RoomInfo,
   type RoomSummary,
 } from "./api";
 import { encryptFile, encryptMessage, deriveRoomKeys } from "./crypto";
 import { autoNicknameFor, DEVICE_ID_STORAGE_KEY, loadMineOverrides } from "./identity";
+import { loadPassToken, PASS_TOKEN_RE } from "./pass";
 import { DISCONNECTED_NOTE, PING_INTERVAL_MS, RECONNECT_NOTE } from "./realtime";
+
+const heicMocks = vi.hoisted(() => ({ convertHeicToJpeg: vi.fn() }));
+vi.mock("./heic", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./heic")>();
+  return { ...actual, convertHeicToJpeg: heicMocks.convertHeicToJpeg };
+});
 
 vi.mock("./api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./api")>();
@@ -32,6 +45,12 @@ vi.mock("./api", async (importOriginal) => {
     uploadFile: vi.fn(),
     fetchFile: vi.fn(),
     deleteFile: vi.fn(),
+    enablePass: vi.fn(),
+    fetchPassStatus: vi.fn(),
+    createInvite: vi.fn(),
+    redeemInvite: vi.fn(),
+    revokePassDevice: vi.fn(),
+    disablePass: vi.fn(),
   };
 });
 
@@ -1239,8 +1258,9 @@ describe("시크릿 가든 — 파일 선택창 자동 잠금 튕김 수정 · �
     render(<Overlay onClose={onClose} />);
     await enterRoom(user);
 
-    const opens = await screen.findAllByTestId("garden-image-open");
-    await waitFor(() => expect(opens).toHaveLength(2));
+    // 사진 두 장의 복호화·미리보기 준비는 비동기 — 배열을 한 번만 잡지 말고 다시 찾으며 기다린다
+    await waitFor(() => expect(screen.getAllByTestId("garden-image-open")).toHaveLength(2));
+    const opens = screen.getAllByTestId("garden-image-open");
     await user.click(opens[0]);
 
     const lightbox = screen.getByTestId("garden-lightbox");
@@ -1600,5 +1620,402 @@ describe("시크릿 가든 — 연결 유지 핑 · 자동 재연결 · 놓친 �
       vi.advanceTimersByTime(60_000);
     });
     expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+});
+
+describe("시크릿 가든 — 출입증(기기 인증)", () => {
+  const LOCKED_ROOM: RoomInfo = { ...ROOM_INFO, pass_required: true };
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.mocked(listRooms).mockResolvedValue({ ok: true, rooms: [] });
+    vi.mocked(joinRoom).mockResolvedValue({ ok: true, room: ROOM_INFO });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [] });
+    vi.mocked(markRead).mockResolvedValue(EMPTY_READS);
+    vi.mocked(enablePass).mockReset();
+    vi.mocked(fetchPassStatus).mockReset();
+    vi.mocked(createInvite).mockReset();
+    vi.mocked(redeemInvite).mockReset();
+    vi.mocked(revokePassDevice).mockReset();
+    vi.mocked(disablePass).mockReset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  async function enterManualRoom(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole("tab", { name: "방 입장" }));
+    await user.type(await screen.findByLabelText("방 이름(ID)"), "기남");
+    await user.type(screen.getByLabelText("비밀번호"), "1234");
+    await user.click(screen.getByRole("button", { name: "입장" }));
+    await screen.findByTestId("garden-my-nickname");
+  }
+
+  it("입장 화면 — 1회용 초대 코드를 넣으면 기기 출입증 토큰을 받아 저장하고 방 목록을 다시 불러온다", async () => {
+    vi.mocked(redeemInvite).mockResolvedValue({ ok: true, room_id: "기남", room: LOCKED_ROOM });
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await user.click(screen.getByRole("tab", { name: "방 입장" }));
+    await user.click(screen.getByTestId("garden-invite-toggle"));
+    await user.type(screen.getByTestId("garden-invite-input"), "abcd-efgh");
+    await user.click(screen.getByTestId("garden-invite-submit"));
+
+    await waitFor(() => expect(redeemInvite).toHaveBeenCalledTimes(1));
+    const payload = vi.mocked(redeemInvite).mock.calls[0][0];
+    expect(payload.code).toBe("ABCDEFGH");
+    expect(PASS_TOKEN_RE.test(payload.token)).toBe(true);
+    expect(loadPassToken("기남")).toBe(payload.token);
+    expect(await screen.findByTestId("garden-invite-note")).toHaveTextContent("출입증을 받았어요");
+    await waitFor(() => expect(vi.mocked(listRooms).mock.calls.length).toBeGreaterThanOrEqual(2));
+  });
+
+  it("짧은 초대 코드는 서버에 보내지 않고 안내한다", async () => {
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await user.click(screen.getByRole("tab", { name: "방 입장" }));
+    await user.click(screen.getByTestId("garden-invite-toggle"));
+    await user.type(screen.getByTestId("garden-invite-input"), "ABC");
+    await user.click(screen.getByTestId("garden-invite-submit"));
+    expect(await screen.findByTestId("garden-invite-error")).toHaveTextContent(
+      "초대 코드 8자리를 입력해 주세요",
+    );
+    expect(redeemInvite).not.toHaveBeenCalled();
+  });
+
+  it("출입증이 필요한 방에 비밀번호만 넣으면 안내를 띄우고 초대 코드 입력칸을 연다", async () => {
+    vi.mocked(listRooms).mockResolvedValue({ ok: true, rooms: [ROOM_SUMMARY] });
+    vi.mocked(joinRoom).mockRejectedValue(
+      new SecretApiError("pass_required", 403, "이 방은 출입증이 등록된 기기만 들어올 수 있어요."),
+    );
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: /기남/ }));
+    await user.type(screen.getByLabelText("비밀번호"), "1234");
+    await user.click(screen.getByRole("button", { name: "입장" }));
+    expect(
+      await screen.findByText(/출입증이 등록된 기기만 들어올 수 있어요. 방에서 받은 초대 코드로/),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("garden-invite-input")).toBeInTheDocument();
+  });
+
+  it("방 안 출입증 패널 — 이 기기 등록 + 방 잠금 켜기 → enablePass 호출·토큰 저장·잠금 상태 표시", async () => {
+    vi.mocked(fetchPassStatus).mockResolvedValue({
+      ok: true,
+      pass: { required: false, devices: [], open_invites: [], max_devices: 20 },
+    });
+    vi.mocked(enablePass).mockImplementation(async () => ({
+      ok: true,
+      room: LOCKED_ROOM,
+      pass: {
+        required: true,
+        devices: [
+          {
+            device_id: "dev-1",
+            created_at: 1_800_000_000,
+            created_at_iso: "2026-12-19T13:00:00+09:00",
+            last_seen_at: 1_800_000_000,
+            last_seen_at_iso: "2026-12-19T13:00:00+09:00",
+            current: true,
+          },
+        ],
+        open_invites: [],
+        max_devices: 20,
+      },
+    }));
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterManualRoom(user);
+
+    await user.click(screen.getByTestId("garden-pass-toggle"));
+    expect(await screen.findByTestId("garden-pass-enable")).toBeInTheDocument();
+    expect(screen.getByTestId("garden-pass-state")).toHaveTextContent("잠금 꺼짐");
+    expect(fetchPassStatus).toHaveBeenCalledWith("기남", expect.any(String), expect.any(String));
+    expect(
+      screen.getByText(/시크릿 모드·기기 변경 시 출입증을 다시 받아야 해요/),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("garden-pass-enable"));
+    await waitFor(() => expect(enablePass).toHaveBeenCalledTimes(1));
+    const payload = vi.mocked(enablePass).mock.calls[0][1];
+    expect(PASS_TOKEN_RE.test(payload.token)).toBe(true);
+    expect(loadPassToken("기남")).toBe(payload.token);
+    expect(await screen.findByTestId("garden-pass-state")).toHaveTextContent("잠금 켜짐");
+    expect(screen.getByTestId("garden-pass-device")).toHaveTextContent("이 기기");
+    expect(screen.getByText(/출입증 기기로 등록하고 방 잠금을 켰어요/)).toBeInTheDocument();
+  });
+
+  it("방 안 출입증 패널 — 1회용 초대 코드(1시간) 발급·복사·다른 기기 회수·잠금 해제", async () => {
+    const deviceA = {
+      device_id: "aaaa1111bbbb2222",
+      created_at: 1_800_000_000,
+      created_at_iso: "2026-12-19T13:00:00+09:00",
+      last_seen_at: 1_800_000_000,
+      last_seen_at_iso: "2026-12-19T13:00:00+09:00",
+      current: true,
+    };
+    const deviceB = {
+      device_id: "cccc3333dddd4444",
+      created_at: 1_800_000_100,
+      created_at_iso: "2026-12-19T13:01:40+09:00",
+      last_seen_at: 1_800_000_100,
+      last_seen_at_iso: "2026-12-19T13:01:40+09:00",
+      current: false,
+    };
+    vi.mocked(joinRoom).mockResolvedValue({ ok: true, room: LOCKED_ROOM });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: LOCKED_ROOM, messages: [] });
+    vi.mocked(fetchPassStatus).mockResolvedValue({
+      ok: true,
+      pass: { required: true, devices: [deviceA, deviceB], open_invites: [], max_devices: 20 },
+    });
+    vi.mocked(createInvite).mockResolvedValue({
+      ok: true,
+      code: "ABCD-EFGH",
+      ttl_hours: 1,
+      expires_at: 1_800_003_600,
+      expires_at_iso: "2026-12-19T14:00:00+09:00",
+    });
+    vi.mocked(revokePassDevice).mockResolvedValue({
+      ok: true,
+      pass: { required: true, devices: [deviceA], open_invites: [], max_devices: 20 },
+    });
+    vi.mocked(disablePass).mockResolvedValue({
+      ok: true,
+      room: { ...ROOM_INFO, pass_required: false },
+      pass: { required: false, devices: [deviceA], open_invites: [], max_devices: 20 },
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+
+    const user = userEvent.setup();
+    // userEvent.setup() 이 자체 클립보드 스텁을 끼워 넣으므로, 그 뒤에 다시 갈음한다
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    render(<Overlay onClose={() => {}} />);
+    await enterManualRoom(user);
+    await user.click(screen.getByTestId("garden-pass-toggle"));
+    await waitFor(() => expect(screen.getAllByTestId("garden-pass-device")).toHaveLength(2));
+    expect(screen.getByTestId("garden-pass-state")).toHaveTextContent("잠금 켜짐");
+    // 이 기기는 회수 버튼이 없고, 다른 기기에만 있다
+    expect(screen.getAllByTestId("garden-pass-revoke")).toHaveLength(1);
+
+    await user.click(screen.getByTestId("garden-pass-ttl-1"));
+    await user.click(screen.getByTestId("garden-pass-invite-create"));
+    await waitFor(() => expect(createInvite).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(createInvite).mock.calls[0][1]).toMatchObject({ ttlHours: 1 });
+    expect(await screen.findByTestId("garden-pass-code")).toHaveTextContent("ABCD-EFGH");
+    await user.click(screen.getByTestId("garden-pass-copy"));
+    expect(writeText).toHaveBeenCalledWith("ABCD-EFGH");
+    await waitFor(() => expect(screen.getByTestId("garden-pass-copy")).toHaveTextContent("복사됨"));
+
+    await user.click(screen.getByTestId("garden-pass-revoke"));
+    await waitFor(() => expect(revokePassDevice).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(revokePassDevice).mock.calls[0][1]).toMatchObject({
+      targetDeviceId: "cccc3333dddd4444",
+    });
+    await waitFor(() => expect(screen.getAllByTestId("garden-pass-device")).toHaveLength(1));
+
+    // 비상용 잠금 해제는 확인을 한 번 더 받는다
+    await user.click(screen.getByTestId("garden-pass-disable"));
+    expect(screen.getByRole("alertdialog", { name: "방 잠금 해제 확인" })).toBeInTheDocument();
+    await user.click(screen.getByTestId("garden-pass-disable-confirm"));
+    await waitFor(() => expect(disablePass).toHaveBeenCalledTimes(1));
+    expect(await screen.findByTestId("garden-pass-enable")).toBeInTheDocument();
+    expect(screen.getByTestId("garden-pass-state")).toHaveTextContent("잠금 꺼짐");
+  });
+});
+
+describe("시크릿 가든 — HEIC/HEIF 사진 인라인 변환", () => {
+  const otherDeviceId = "old-other-device-0002";
+  let blobStore: Map<string, Uint8Array>;
+  let urlSeq = 0;
+  let clickedAnchors: HTMLAnchorElement[];
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.mocked(listRooms).mockResolvedValue({ ok: true, rooms: [ROOM_SUMMARY] });
+    vi.mocked(joinRoom).mockResolvedValue({ ok: true, room: ROOM_INFO });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [] });
+    vi.mocked(markRead).mockResolvedValue(EMPTY_READS);
+    vi.mocked(uploadFile).mockReset();
+    vi.mocked(postMessage).mockReset();
+    vi.mocked(fetchFile).mockReset();
+    heicMocks.convertHeicToJpeg.mockReset();
+
+    blobStore = new Map();
+    urlSeq = 0;
+    clickedAnchors = [];
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => `blob:heic-${++urlSeq}`),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push(this);
+    });
+
+    vi.mocked(uploadFile).mockImplementation(async (_roomId, _authHash, data) => {
+      const file_id = "c".repeat(32);
+      blobStore.set(file_id, new Uint8Array(data));
+      return { file_id, size: data.length, created_at: 1_800_000_100 };
+    });
+    vi.mocked(fetchFile).mockImplementation(async (_roomId, fileId) => {
+      const stored = blobStore.get(fileId);
+      if (!stored) {
+        throw new SecretApiError("file_not_found", 404, "파일을 찾을 수 없어요.");
+      }
+      return new Uint8Array(stored);
+    });
+    vi.mocked(postMessage).mockImplementation(async (_roomId, payload) => ({
+      ok: true,
+      message: {
+        id: "sent-heic",
+        ciphertext: payload.ciphertext,
+        iv: payload.iv,
+        client_id: payload.client_id,
+        created_at: 1_800_000_200,
+      },
+    }));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function enterRoom(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: /기남/ }));
+    await user.type(screen.getByLabelText("비밀번호"), "1234");
+    await user.click(screen.getByRole("button", { name: "입장" }));
+    await screen.findByTestId("garden-my-nickname");
+  }
+
+  async function otherHeicMessage(input: { id: string; fileId: string; bytes: Uint8Array<ArrayBuffer> }) {
+    const keys = await deriveRoomKeys("기남", "1234");
+    const blob = await encryptFile(keys.key, input.bytes);
+    blobStore.set(input.fileId, new Uint8Array(blob.data));
+    const encrypted = await encryptMessage(keys.key, {
+      nickname: "게스트 0002",
+      text: "",
+      attachment: {
+        fileId: input.fileId,
+        name: "20261229_110626.heic",
+        mime: "image/heic",
+        size: input.bytes.length,
+        iv: blob.iv,
+      },
+    });
+    return {
+      id: input.id,
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      client_id: otherDeviceId,
+      created_at: 1_800_000_150,
+      read_by: [],
+    };
+  }
+
+  it("보내기 전에 HEIC → JPEG(품질 0.9)로 바꿔 변환된 바이트를 암호화해 올리고 .jpg 로 보인다", async () => {
+    const jpegBytes = new Uint8Array([255, 216, 255, 224, 1, 2, 3, 4, 5, 6]);
+    heicMocks.convertHeicToJpeg.mockResolvedValue({
+      blob: new Blob([jpegBytes], { type: "image/jpeg" }),
+      name: "20261229_110626.jpg",
+      mime: "image/jpeg",
+    });
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    const heicBytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 104, 101, 105, 99]);
+    const file = new File([heicBytes], "20261229_110626.heic", { type: "image/heic" });
+    await user.upload(screen.getByTestId("garden-file-input"), file);
+
+    await waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+    expect(heicMocks.convertHeicToJpeg).toHaveBeenCalledTimes(1);
+    expect(heicMocks.convertHeicToJpeg.mock.calls[0][1]).toBe("20261229_110626.heic");
+    // 올라간 암호문은 원본 .heic(12B)이 아니라 변환된 JPEG(10B) + 인증 태그(16B)
+    const uploaded = vi.mocked(uploadFile).mock.calls[0][2];
+    expect(uploaded.length).toBe(jpegBytes.length + 16);
+
+    const img = await screen.findByTestId("garden-image");
+    expect(img).toHaveAttribute("alt", "20261229_110626.jpg");
+    expect(screen.getAllByText("20261229_110626.jpg").length).toBeGreaterThan(0);
+    expect(screen.queryByTestId("garden-attach-notice")).not.toBeInTheDocument();
+  });
+
+  it("변환에 실패하면 원본 그대로 올리고 안내를 띄운다", async () => {
+    heicMocks.convertHeicToJpeg.mockResolvedValue(null);
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    const heicBytes = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    const file = new File([heicBytes], "사진.heic", { type: "" });
+    await user.upload(screen.getByTestId("garden-file-input"), file);
+
+    await waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(uploadFile).mock.calls[0][2].length).toBe(heicBytes.length + 16);
+    expect(await screen.findByTestId("garden-attach-notice")).toHaveTextContent(
+      "HEIC 사진을 이 브라우저에서 변환하지 못해 원본 파일 그대로 보냈어요",
+    );
+  });
+
+  it("이미 올라간 .heic 첨부는 복호화 뒤 JPEG 로 바꿔 인라인 미리보기를 띄우고, 다운로드는 원본 .heic 를 저장한다", async () => {
+    const heicBytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 104, 101, 105, 99]);
+    const fileId = "d".repeat(32);
+    const message = await otherHeicMessage({ id: "heic-1", fileId, bytes: heicBytes });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [message] });
+    heicMocks.convertHeicToJpeg.mockResolvedValue({
+      blob: new Blob([new Uint8Array([255, 216, 255, 1])], { type: "image/jpeg" }),
+      name: "20261229_110626.jpg",
+      mime: "image/jpeg",
+    });
+
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    const img = await screen.findByTestId("garden-image");
+    expect(heicMocks.convertHeicToJpeg).toHaveBeenCalledTimes(1);
+    const convertedArg = heicMocks.convertHeicToJpeg.mock.calls[0][0] as Blob;
+    expect(convertedArg.size).toBe(heicBytes.length);
+    // 변환은 한 번만 — 미리보기 URL 이 그대로 재사용된다
+    expect(img.getAttribute("src")).toBe("blob:heic-2");
+    // 원래 파일 이름(.heic)은 그대로 보인다
+    expect(screen.getAllByText("20261229_110626.heic").length).toBeGreaterThan(0);
+
+    await user.click(screen.getByTestId("garden-image-open"));
+    expect(screen.getByTestId("garden-lightbox-img")).toHaveAttribute("src", "blob:heic-2");
+    await user.click(screen.getByTestId("garden-lightbox-close"));
+
+    // 다운로드 버튼은 변환본이 아니라 원본 .heic(원본 URL)을 저장한다
+    await user.click(screen.getByTestId("garden-download"));
+    await waitFor(() => expect(clickedAnchors.length).toBe(1));
+    expect(clickedAnchors[0].download).toBe("20261229_110626.heic");
+    expect(clickedAnchors[0].href).toBe("blob:heic-1");
+  });
+
+  it("HEIC 변환에 실패하면 인라인 미리보기 대신 안내와 다운로드 버튼을 남긴다", async () => {
+    const heicBytes = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 104, 101, 105, 99]);
+    const fileId = "e".repeat(32);
+    const message = await otherHeicMessage({ id: "heic-2", fileId, bytes: heicBytes });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [message] });
+    heicMocks.convertHeicToJpeg.mockResolvedValue(null);
+
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    expect(await screen.findByTestId("garden-image-fallback")).toHaveTextContent(
+      "HEIC 사진을 이 기기에서 바로 표시할 수 없어요. 다운로드로 저장해 확인해 주세요.",
+    );
+    expect(screen.queryByTestId("garden-image")).not.toBeInTheDocument();
+    expect(screen.getByTestId("garden-download")).toBeInTheDocument();
   });
 });

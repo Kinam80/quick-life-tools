@@ -2326,3 +2326,29 @@ ol {
   text-align: center;
   word-break: keep-all;
 }
+
+.calc-update-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 12px 0 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--brand-soft, #eef3ff);
+  color: var(--brand-strong, #1d3fbf);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.calc-update-reload {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--brand, #2f5fe0);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}

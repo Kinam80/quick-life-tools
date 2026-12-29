@@ -21,18 +21,25 @@ import {
 import {
   MAX_FILE_BYTES,
   SecretApiError,
+  createInvite,
   createRoom,
   deleteFile,
   deleteRoom,
+  disablePass,
+  enablePass,
   fetchFile,
   fetchMessages,
+  fetchPassStatus,
   joinRoom,
   listRooms,
   markRead,
   postMessage,
+  redeemInvite,
+  revokePassDevice,
   secretWsUrl,
   subscribeToPush,
   uploadFile,
+  type GardenPassStatus,
   type OpaqueMessage,
   type ReadState,
   type RoomInfo,
@@ -48,6 +55,14 @@ import {
   type RoomKeys,
 } from "./crypto";
 import { attachmentKind, formatFileSize, guessMime } from "./attachments";
+import { convertHeicToJpeg, isHeic } from "./heic";
+import {
+  formatInviteCode,
+  generatePassToken,
+  isInviteCodeShape,
+  normalizeInviteCode,
+  savePassToken,
+} from "./pass";
 import {
   autoNicknameFor,
   effectiveNickname,
@@ -56,6 +71,7 @@ import {
   loadSavedNickname,
   saveMineOverrides,
   saveNickname,
+  senderCode,
   senderColor,
   senderLabel,
   NICKNAME_MAX,
@@ -136,11 +152,19 @@ interface AttachmentView {
   status: "loading" | "ready" | "error";
   url?: string;
   error?: string;
+  /** HEIC → JPEG 미리보기 변환에 실패해 인라인 표시를 못 할 때의 안내 */
+  note?: string;
+  /** true 면 사진이지만 미리보기 없이 다운로드 안내만 보여 준다(HEIC 변환 실패) */
+  fallback?: boolean;
 }
 
 interface BlobEntry {
+  /** 미리보기용 URL — HEIC 사진은 JPEG 로 바꾼 URL */
   url: string;
+  /** 복호화한 원본 바이트 */
   bytes: Uint8Array<ArrayBuffer>;
+  /** 원본 파일 다운로드용 URL(HEIC 를 JPEG 로 바꿔 보여 줄 때는 원본 .heic 로 저장) */
+  downloadUrl?: string;
 }
 
 function uploadStageText(pending: PendingUpload): string {
@@ -255,6 +279,23 @@ export default function Overlay({ onClose }: OverlayProps) {
   const [pending, setPending] = useState<PendingUpload | null>(null);
   const [attachmentViews, setAttachmentViews] = useState<Record<string, AttachmentView>>({});
   const [lightbox, setLightbox] = useState<AttachmentMeta | null>(null);
+  // HEIC 사진을 변환하지 못해 원본 그대로 올렸을 때의 안내
+  const [attachNotice, setAttachNotice] = useState("");
+
+  // 출입증(기기 인증) — 방 안 관리 패널과 입장 화면의 초대 코드 입력
+  const [passPanelOpen, setPassPanelOpen] = useState(false);
+  const [passStatus, setPassStatus] = useState<GardenPassStatus | null>(null);
+  const [passBusy, setPassBusy] = useState(false);
+  const [passNote, setPassNote] = useState("");
+  const [passDisableConfirm, setPassDisableConfirm] = useState(false);
+  const [inviteTtl, setInviteTtl] = useState<1 | 24>(24);
+  const [inviteCode, setInviteCode] = useState("");
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteInput, setInviteInput] = useState("");
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteNote, setInviteNote] = useState("");
+  const [inviteError, setInviteError] = useState("");
 
   // 메모리에서 지워야 하는 것들(숨기기·탭 전환·언마운트 때 비웁니다)
   const socketRef = useRef<WebSocket | null>(null);
@@ -305,6 +346,13 @@ export default function Overlay({ onClose }: OverlayProps) {
         URL.revokeObjectURL(entry.url);
       } catch {
         /* 이미 해제됨 */
+      }
+      if (entry.downloadUrl && entry.downloadUrl !== entry.url) {
+        try {
+          URL.revokeObjectURL(entry.downloadUrl);
+        } catch {
+          /* 이미 해제됨 */
+        }
       }
     }
     blobsRef.current.clear();
@@ -366,6 +414,15 @@ export default function Overlay({ onClose }: OverlayProps) {
     setPushNote("");
     setConfirmStep(0);
     setMineOverrides(new Set());
+    // 출입증 패널·초대 코드 표시도 화면에서 지운다(저장해 둔 기기 출입증 토큰은 남긴다)
+    setPassPanelOpen(false);
+    setPassStatus(null);
+    setPassBusy(false);
+    setPassNote("");
+    setPassDisableConfirm(false);
+    setInviteCode("");
+    setInviteCopied(false);
+    setAttachNotice("");
   }, [clearAttachmentCache, resetLockGuard, stopRealtimeTimers]);
 
   /** [계산기로 숨기기]·ESC·탭 전환 — 즉시 숨기고 계산기 표시를 0 으로 되돌립니다. */
@@ -531,6 +588,13 @@ export default function Overlay({ onClose }: OverlayProps) {
           URL.revokeObjectURL(entry.url);
         } catch {
           /* 이미 해제됨 */
+        }
+        if (entry.downloadUrl && entry.downloadUrl !== entry.url) {
+          try {
+            URL.revokeObjectURL(entry.downloadUrl);
+          } catch {
+            /* 이미 해제됨 */
+          }
         }
       }
       blobsRef.current.clear();
@@ -880,6 +944,14 @@ export default function Overlay({ onClose }: OverlayProps) {
       setPushNote("");
       setConfirmStep(0);
       setConnected(false);
+      setAttachNotice("");
+      setPassPanelOpen(false);
+      setPassStatus(null);
+      setPassBusy(false);
+      setPassNote("");
+      setPassDisableConfirm(false);
+      setInviteCode("");
+      setInviteCopied(false);
       // 비밀번호는 파생이 끝났으니 폼에서 바로 지웁니다
       setNewPassword("");
       setJoinPassword("");
@@ -937,15 +1009,39 @@ export default function Overlay({ onClose }: OverlayProps) {
             "파일을 복호화하지 못했어요. 방 비밀번호가 다르거나 파일이 손상되었어요.",
           );
         }
-        const blob = new Blob([plain], { type: att.mime || "application/octet-stream" });
-        const url = URL.createObjectURL(blob);
+        const originalBlob = new Blob([plain], { type: att.mime || "application/octet-stream" });
+        const originalUrl = URL.createObjectURL(originalBlob);
         if (sessionRef.current !== current || keyRef.current !== key) {
-          URL.revokeObjectURL(url);
+          URL.revokeObjectURL(originalUrl);
           return null;
         }
-        const entry: BlobEntry = { url, bytes: plain };
+        // HEIC/HEIF 사진은 브라우저가 못 그리므로 JPEG 로 바꿔 미리보기를 만든다.
+        // 변환 결과는 이 화면의 blobsRef 에 캐시되어 다시 변환하지 않는다.
+        let previewUrl = originalUrl;
+        let downloadUrl: string | undefined;
+        let note: string | undefined;
+        let fallback = false;
+        if (isHeic(att.mime, att.name)) {
+          const converted = await convertHeicToJpeg(originalBlob, att.name);
+          if (sessionRef.current !== current || keyRef.current !== key) {
+            URL.revokeObjectURL(originalUrl);
+            return null;
+          }
+          if (converted) {
+            previewUrl = URL.createObjectURL(converted.blob);
+            downloadUrl = originalUrl;
+          } else {
+            // 변환 실패 — 인라인 미리보기 대신 원본 다운로드 버튼을 쓰게 안내한다
+            fallback = true;
+            note = "HEIC 사진을 이 기기에서 바로 표시할 수 없어요. 다운로드로 저장해 확인해 주세요.";
+          }
+        }
+        const entry: BlobEntry = { url: previewUrl, bytes: plain, downloadUrl };
         blobsRef.current.set(att.fileId, entry);
-        setAttachmentViews((prev) => ({ ...prev, [att.fileId]: { status: "ready", url } }));
+        setAttachmentViews((prev) => ({
+          ...prev,
+          [att.fileId]: { status: "ready", url: previewUrl, note, fallback },
+        }));
         return entry;
       } catch (error) {
         if (sessionRef.current === current) {
@@ -997,7 +1093,7 @@ export default function Overlay({ onClose }: OverlayProps) {
       lockGuardRef.current.noteDownload(Date.now());
       try {
         const link = document.createElement("a");
-        link.href = entry.url;
+        link.href = entry.downloadUrl ?? entry.url;
         link.download = att.name || "file";
         link.rel = "noopener";
         link.style.display = "none";
@@ -1038,7 +1134,37 @@ export default function Overlay({ onClose }: OverlayProps) {
       setPending({ name, size: file.size, stage: "encrypting", progress: null, error: "" });
       let uploadedId = "";
       try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
+        // HEIC/HEIF 사진은 브라우저 안에서 JPEG 로 바꿔 보낸다(받는 기기에서 바로 보이게).
+        // 변환에 실패하면 원본 그대로 올리고 안내를 남긴다.
+        setAttachNotice("");
+        let source: Blob = file;
+        let uploadName = name;
+        let uploadMime = mime;
+        if (isHeic(mime, name)) {
+          const converted = await convertHeicToJpeg(file, name);
+          if (stale()) return "cancelled";
+          if (converted) {
+            source = converted.blob;
+            uploadName = converted.name;
+            uploadMime = converted.mime;
+          } else {
+            setAttachNotice(
+              "HEIC 사진을 이 브라우저에서 변환하지 못해 원본 파일 그대로 보냈어요. 받는 쪽에서는 다운로드해 확인해야 해요.",
+            );
+          }
+        }
+        if (source.size > MAX_FILE_BYTES) {
+          uploadFailedRef.current = true;
+          setPending({
+            name: uploadName,
+            size: source.size,
+            stage: "error",
+            progress: null,
+            error: "파일이 너무 커요. 한 파일은 최대 25MB까지 보낼 수 있어요.",
+          });
+          return false;
+        }
+        const bytes = new Uint8Array(await source.arrayBuffer());
         const encrypted = await encryptFile(key, bytes);
         if (stale()) return "cancelled";
         setPending((prev) => (prev ? { ...prev, stage: "uploading", progress: 0 } : prev));
@@ -1061,9 +1187,9 @@ export default function Overlay({ onClose }: OverlayProps) {
         const caption = draftRef.current.trim().slice(0, MESSAGE_MAX);
         const attachment: AttachmentMeta = {
           fileId: uploaded.file_id,
-          name,
-          mime,
-          size: file.size,
+          name: uploadName,
+          mime: uploadMime,
+          size: source.size,
           iv: encrypted.iv,
         };
         const encryptedMessage = await encryptMessage(key, {
@@ -1091,9 +1217,9 @@ export default function Overlay({ onClose }: OverlayProps) {
         }
         if (stale()) return "cancelled";
         // 방금 보낸 사진·음악은 이미 가진 원본 바이트로 바로 미리보기를 만든다(다시 내려받지 않음).
-        if (attachmentKind(mime, name) !== "file" && !blobsRef.current.has(attachment.fileId)) {
+        if (attachmentKind(uploadMime, uploadName) !== "file" && !blobsRef.current.has(attachment.fileId)) {
           try {
-            const previewUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+            const previewUrl = URL.createObjectURL(new Blob([bytes], { type: uploadMime }));
             blobsRef.current.set(attachment.fileId, { url: previewUrl, bytes });
             setAttachmentViews((prev) => ({ ...prev, [attachment.fileId]: { status: "ready", url: previewUrl } }));
           } catch {
@@ -1216,6 +1342,184 @@ export default function Overlay({ onClose }: OverlayProps) {
     setPending(null);
   }, []);
 
+  // ------------------------------------------------------------------ 출입증(기기 인증)
+  /** 방 안 출입증 패널 열기/닫기 — 열 때 허용 기기 목록을 불러옵니다. */
+  const togglePassPanel = async () => {
+    const current = sessionRef.current;
+    if (!current) return;
+    const next = !passPanelOpen;
+    setPassPanelOpen(next);
+    setPassNote("");
+    setInviteCopied(false);
+    setPassDisableConfirm(false);
+    if (!next) return;
+    try {
+      const response = await fetchPassStatus(current.room.room_id, current.authHash, current.clientId);
+      if (sessionRef.current === current) setPassStatus(response.pass);
+    } catch (error) {
+      if (sessionRef.current === current) {
+        setPassNote(
+          error instanceof SecretApiError ? error.detail : "출입증 상태를 불러오지 못했어요.",
+        );
+      }
+    }
+  };
+
+  /** 출입증 상태(허용 기기 목록)를 다시 불러옵니다. 실패는 조용히 넘어갑니다. */
+  const refreshPassStatus = useCallback(async (current: Session) => {
+    try {
+      const response = await fetchPassStatus(current.room.room_id, current.authHash, current.clientId);
+      if (sessionRef.current === current) setPassStatus(response.pass);
+    } catch {
+      /* 다음에 패널을 열 때 다시 불러옵니다 */
+    }
+  }, []);
+
+  /** 이 기기를 출입증 기기로 등록하고 방 잠금을 켭니다. */
+  const handleEnablePass = async () => {
+    const current = sessionRef.current;
+    if (!current || passBusy) return;
+    setPassBusy(true);
+    setPassNote("");
+    try {
+      const token = generatePassToken();
+      const response = await enablePass(current.room.room_id, {
+        authHash: current.authHash,
+        clientId: current.clientId,
+        token,
+      });
+      savePassToken(current.room.room_id, token);
+      if (sessionRef.current === current) {
+        const updated: Session = { ...current, room: response.room };
+        sessionRef.current = updated;
+        setSession(updated);
+        setPassStatus(response.pass);
+        setPassNote("이 기기를 출입증 기기로 등록하고 방 잠금을 켰어요.");
+      }
+    } catch (error) {
+      setPassNote(error instanceof SecretApiError ? error.detail : "출입증을 등록하지 못했어요.");
+    } finally {
+      setPassBusy(false);
+    }
+  };
+
+  /** 1회용 초대 코드 발급 */
+  const handleCreateInvite = async () => {
+    const current = sessionRef.current;
+    if (!current || passBusy) return;
+    setPassBusy(true);
+    setPassNote("");
+    setInviteCopied(false);
+    try {
+      const response = await createInvite(current.room.room_id, {
+        authHash: current.authHash,
+        clientId: current.clientId,
+        ttlHours: inviteTtl,
+      });
+      if (sessionRef.current !== current) return;
+      setInviteCode(response.code);
+      setPassNote(
+        `1회용 초대 코드를 만들었어요. ${formatTime(response.expires_at)}까지 한 번만 쓸 수 있어요.`,
+      );
+      void refreshPassStatus(current);
+    } catch (error) {
+      setPassNote(error instanceof SecretApiError ? error.detail : "초대 코드를 만들지 못했어요.");
+    } finally {
+      setPassBusy(false);
+    }
+  };
+
+  const copyInviteCode = async () => {
+    if (!inviteCode) return;
+    try {
+      await navigator.clipboard.writeText(inviteCode);
+      setInviteCopied(true);
+    } catch {
+      setPassNote("복사가 안 됐어요. 코드를 길게 눌러 직접 복사해 주세요.");
+    }
+  };
+
+  /** 다른 기기의 출입증을 회수합니다. */
+  const handleRevokeDevice = async (targetDeviceId: string) => {
+    const current = sessionRef.current;
+    if (!current || passBusy) return;
+    setPassBusy(true);
+    setPassNote("");
+    try {
+      const response = await revokePassDevice(current.room.room_id, {
+        authHash: current.authHash,
+        clientId: current.clientId,
+        targetDeviceId,
+      });
+      if (sessionRef.current !== current) return;
+      setPassStatus(response.pass);
+      setPassNote("그 기기의 출입증을 회수했어요.");
+    } catch (error) {
+      setPassNote(error instanceof SecretApiError ? error.detail : "출입증을 회수하지 못했어요.");
+    } finally {
+      setPassBusy(false);
+    }
+  };
+
+  /** (비상용) 방 잠금 해제 — 출입증이 등록된 기기에서만 가능합니다. */
+  const handleDisablePass = async () => {
+    const current = sessionRef.current;
+    if (!current || passBusy) return;
+    setPassBusy(true);
+    setPassNote("");
+    try {
+      const response = await disablePass(current.room.room_id, {
+        authHash: current.authHash,
+        clientId: current.clientId,
+      });
+      if (sessionRef.current !== current) return;
+      const updated: Session = { ...current, room: response.room };
+      sessionRef.current = updated;
+      setSession(updated);
+      setPassStatus(response.pass);
+      setPassDisableConfirm(false);
+      setInviteCode("");
+      setPassNote("방 잠금을 해제했어요. 지금은 비밀번호만 알면 들어올 수 있어요.");
+    } catch (error) {
+      setPassNote(error instanceof SecretApiError ? error.detail : "방 잠금을 해제하지 못했어요.");
+    } finally {
+      setPassBusy(false);
+    }
+  };
+
+  /** 입장 화면 — 1회용 초대 코드를 이 기기의 출입증 토큰으로 바꿉니다. */
+  const handleRedeemInvite = async (event: FormEvent) => {
+    event.preventDefault();
+    if (inviteBusy) return;
+    const normalized = normalizeInviteCode(inviteInput);
+    if (!isInviteCodeShape(inviteInput)) {
+      setInviteError("초대 코드 8자리를 입력해 주세요. (예: ABCD-EFGH)");
+      return;
+    }
+    setInviteBusy(true);
+    setInviteError("");
+    setInviteNote("");
+    try {
+      const token = generatePassToken();
+      const response = await redeemInvite({ code: normalized, clientId: deviceId, token });
+      savePassToken(response.room_id, token);
+      setInviteInput("");
+      setInviteOpen(false);
+      setInviteNote(
+        `출입증을 받았어요. 이제 “${response.room_id}” 방을 목록에서 골라 비밀번호로 입장할 수 있어요.`,
+      );
+      setJoinRoomId(response.room_id);
+      setManualRoom(false);
+      await refreshRooms();
+    } catch (error) {
+      setInviteError(
+        error instanceof SecretApiError ? error.detail : "출입증을 받지 못했어요. 다시 시도해 주세요.",
+      );
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
   const handleCreate = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
@@ -1279,7 +1583,12 @@ export default function Overlay({ onClose }: OverlayProps) {
       setJoinNickname(loadSavedNickname());
       await enterRoom(response.room, keys, nickname);
     } catch (error) {
-      if (error instanceof SecretApiError && (error.status === 403 || error.status === 404)) {
+      if (error instanceof SecretApiError && error.code === "pass_required") {
+        setFormError(
+          "이 방은 출입증이 등록된 기기만 들어올 수 있어요. 방에서 받은 초대 코드로 출입증을 먼저 받아 주세요.",
+        );
+        setInviteOpen(true);
+      } else if (error instanceof SecretApiError && (error.status === 403 || error.status === 404)) {
         setFormError("방 이름 또는 비밀번호가 맞지 않아요.");
       } else {
         setFormError(error instanceof SecretApiError ? error.detail : "방에 입장하지 못했어요.");
@@ -1422,7 +1731,7 @@ export default function Overlay({ onClose }: OverlayProps) {
       return (
         <>
           <div className="garden-att-card garden-att-image">
-            {view?.status === "ready" && view.url ? (
+            {view?.status === "ready" && view.url && !view.fallback ? (
               <button
                 type="button"
                 className="garden-att-thumb"
@@ -1432,6 +1741,10 @@ export default function Overlay({ onClose }: OverlayProps) {
               >
                 <img src={view.url} alt={att.name} data-testid="garden-image" />
               </button>
+            ) : view?.status === "ready" && view.fallback ? (
+              <div className="garden-att-fallback" role="status" data-testid="garden-image-fallback">
+                {view.note || "이 사진을 바로 표시할 수 없어요. 다운로드해 확인해 주세요."}
+              </div>
             ) : (
               errorBox ?? (
                 <div className="garden-att-loading" role="status">
@@ -1630,6 +1943,7 @@ export default function Overlay({ onClose }: OverlayProps) {
                 </button>
               </form>
             ) : (
+              <>
               <form className="garden-form" onSubmit={handleJoin} aria-label="방 입장">
                 <div className="garden-field">
                   <span className="garden-label" id="garden-room-list-label">
@@ -1654,7 +1968,8 @@ export default function Overlay({ onClose }: OverlayProps) {
                     </div>
                   ) : rooms.length === 0 ? (
                     <p className="garden-help" role="status">
-                      지금 열린 방이 없어요. 아래에 방 이름을 직접 입력해 입장해 주세요.
+                      지금 볼 수 있는 방이 없어요. 출입증이 필요한 방은 목록에 보이지 않으니,
+                      아래에 방 이름을 직접 입력하거나 초대 코드로 출입증을 받아 주세요.
                     </p>
                   ) : (
                     <div
@@ -1756,6 +2071,64 @@ export default function Overlay({ onClose }: OverlayProps) {
                   {busy ? "입장하는 중…" : "입장"}
                 </button>
               </form>
+
+              <section className="garden-pass-entry" aria-label="초대 코드로 출입증 받기">
+                <button
+                  type="button"
+                  className="garden-link-btn"
+                  onClick={() => {
+                    setInviteOpen((previous) => !previous);
+                    setInviteError("");
+                  }}
+                  aria-expanded={inviteOpen}
+                  data-testid="garden-invite-toggle"
+                >
+                  🎫 초대 코드로 출입증 받기
+                </button>
+                {inviteNote ? (
+                  <p className="garden-help garden-pass-ok" role="status" data-testid="garden-invite-note">
+                    {inviteNote}
+                  </p>
+                ) : null}
+                {inviteOpen ? (
+                  <form className="garden-invite-form" onSubmit={handleRedeemInvite} aria-label="초대 코드 입력">
+                    <div className="garden-field">
+                      <label htmlFor="garden-invite-code">초대 코드</label>
+                      <input
+                        id="garden-invite-code"
+                        type="text"
+                        value={inviteInput}
+                        onChange={(event) => setInviteInput(event.target.value)}
+                        placeholder="예: ABCD-EFGH"
+                        maxLength={16}
+                        autoComplete="off"
+                        autoCapitalize="characters"
+                        spellCheck={false}
+                        data-testid="garden-invite-input"
+                      />
+                      <p className="garden-help">
+                        방 안에서 발급한 1회용 초대 코드예요. 코드를 넣으면 이 기기가 방 출입증을
+                        받아요. 브라우저 데이터 삭제·시크릿 모드·기기 변경 시 출입증을 다시 받아야
+                        해요.
+                      </p>
+                    </div>
+                    {inviteError ? (
+                      <p className="garden-error" role="alert" data-testid="garden-invite-error">
+                        {inviteError}
+                      </p>
+                    ) : null}
+                    <button
+                      type="submit"
+                      className="garden-btn garden-btn-primary"
+                      disabled={inviteBusy}
+                      data-testid="garden-invite-submit"
+                    >
+                      {inviteBusy ? "확인 중…" : "출입증 받기"}
+                    </button>
+                  </form>
+                ) : null}
+              </section>
+              </>
             )}
           </>
         ) : (
@@ -1769,6 +2142,15 @@ export default function Overlay({ onClose }: OverlayProps) {
                 <span className="garden-room-me" data-testid="garden-my-nickname">
                   내 별칭 <strong>{session.nickname}</strong>
                 </span>
+                <button
+                  type="button"
+                  className="garden-link-btn garden-pass-toggle"
+                  onClick={() => void togglePassPanel()}
+                  aria-expanded={passPanelOpen}
+                  data-testid="garden-pass-toggle"
+                >
+                  🎫 출입증 {session.room.pass_required ? "켜짐" : "꺼짐"}
+                </button>
               </div>
               <span className="garden-status" data-testid="garden-connection">
                 <span
@@ -1778,6 +2160,170 @@ export default function Overlay({ onClose }: OverlayProps) {
                 {connected ? "실시간 연결됨" : "연결 중…"}
               </span>
             </div>
+
+            {passPanelOpen ? (
+              <section className="garden-pass-panel" aria-label="출입증 관리" data-testid="garden-pass-panel">
+                <div className="garden-pass-head">
+                  <strong>🎫 출입증(기기 인증)</strong>
+                  <span className="garden-pass-state" data-testid="garden-pass-state">
+                    {session.room.pass_required ? "잠금 켜짐" : "잠금 꺼짐"}
+                  </span>
+                </div>
+                {passNote ? (
+                  <p className="garden-help" role="status" data-testid="garden-pass-note">
+                    {passNote}
+                  </p>
+                ) : null}
+
+                {!session.room.pass_required ? (
+                  <div className="garden-pass-open">
+                    <p className="garden-help">
+                      지금은 방 이름과 비밀번호만 알면 누구나 이 방을 볼 수 있어요. 이 기기를 출입증
+                      기기로 등록하면 방 잠금이 켜지고, 출입증이 없는 기기에서는 방이 목록에 보이지도
+                      않습니다.
+                    </p>
+                    <button
+                      type="button"
+                      className="garden-btn garden-btn-primary"
+                      onClick={() => void handleEnablePass()}
+                      disabled={passBusy}
+                      data-testid="garden-pass-enable"
+                    >
+                      {passBusy ? "등록 중…" : "이 기기 출입증 등록 + 방 잠금 켜기"}
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <p className="garden-help">
+                      이 방은 출입증이 등록된 기기만 볼 수 있고 들어올 수 있어요.
+                    </p>
+                    <div className="garden-pass-devices" data-testid="garden-pass-devices">
+                      <span className="garden-pass-label">
+                        허용된 기기 {passStatus ? passStatus.devices.length : "…"}대
+                      </span>
+                      <ul>
+                        {(passStatus?.devices ?? []).map((device) => (
+                          <li key={device.device_id} data-testid="garden-pass-device">
+                            <span className="garden-pass-device-name">
+                              기기 ••••{senderCode(device.device_id)}
+                              {device.current ? " (이 기기)" : ""}
+                            </span>
+                            <span className="garden-pass-time">
+                              {formatTime(device.created_at)} 등록
+                            </span>
+                            {!device.current ? (
+                              <button
+                                type="button"
+                                className="garden-link-btn"
+                                onClick={() => void handleRevokeDevice(device.device_id)}
+                                disabled={passBusy}
+                                data-testid="garden-pass-revoke"
+                              >
+                                회수
+                              </button>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="garden-pass-invite">
+                      <span className="garden-pass-label">1회용 초대 출입증 만들기</span>
+                      <div className="garden-pass-ttl" role="group" aria-label="초대 코드 유효 시간">
+                        <button
+                          type="button"
+                          className={`garden-pass-chip${inviteTtl === 1 ? " is-active" : ""}`}
+                          aria-pressed={inviteTtl === 1}
+                          onClick={() => setInviteTtl(1)}
+                          data-testid="garden-pass-ttl-1"
+                        >
+                          1시간
+                        </button>
+                        <button
+                          type="button"
+                          className={`garden-pass-chip${inviteTtl === 24 ? " is-active" : ""}`}
+                          aria-pressed={inviteTtl === 24}
+                          onClick={() => setInviteTtl(24)}
+                          data-testid="garden-pass-ttl-24"
+                        >
+                          24시간
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        className="garden-btn garden-btn-primary"
+                        onClick={() => void handleCreateInvite()}
+                        disabled={passBusy}
+                        data-testid="garden-pass-invite-create"
+                      >
+                        {passBusy ? "만드는 중…" : "1회용 초대 코드 만들기"}
+                      </button>
+                      {inviteCode ? (
+                        <div className="garden-pass-code-row">
+                          <code className="garden-pass-code" data-testid="garden-pass-code">
+                            {formatInviteCode(inviteCode)}
+                          </code>
+                          <button
+                            type="button"
+                            className="garden-btn garden-btn-ghost"
+                            onClick={() => void copyInviteCode()}
+                            data-testid="garden-pass-copy"
+                          >
+                            {inviteCopied ? "복사됨" : "복사"}
+                          </button>
+                        </div>
+                      ) : null}
+                      <p className="garden-help">
+                        상대 폰의 시크릿 가든 입장 화면에서 “초대 코드로 출입증 받기”를 눌러 이 코드를
+                        넣으면 그 기기가 출입증을 받아요. 코드는 한 번 쓰면 사라지고, 방 비밀번호도
+                        따로 필요해요.
+                      </p>
+                    </div>
+
+                    <div className="garden-pass-danger">
+                      {!passDisableConfirm ? (
+                        <button
+                          type="button"
+                          className="garden-link-btn"
+                          onClick={() => setPassDisableConfirm(true)}
+                          data-testid="garden-pass-disable"
+                        >
+                          방 잠금 해제(비상용)
+                        </button>
+                      ) : (
+                        <div className="garden-confirm" role="alertdialog" aria-label="방 잠금 해제 확인">
+                          <p>
+                            정말 잠금을 해제할까요? 해제하면 비밀번호만 아는 기기도 다시 들어올 수 있어요.
+                          </p>
+                          <div className="garden-confirm-row">
+                            <button
+                              type="button"
+                              className="garden-btn garden-btn-ghost"
+                              onClick={() => setPassDisableConfirm(false)}
+                              disabled={passBusy}
+                            >
+                              취소
+                            </button>
+                            <button
+                              type="button"
+                              className="garden-btn garden-btn-danger"
+                              onClick={() => void handleDisablePass()}
+                              disabled={passBusy}
+                              data-testid="garden-pass-disable-confirm"
+                            >
+                              잠금 해제
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+                <p className="garden-pass-warn">
+                  브라우저 데이터 삭제·시크릿 모드·기기 변경 시 출입증을 다시 받아야 해요.
+                </p>
+              </section>
+            ) : null}
 
             <div className="garden-messages" ref={scrollerRef} data-testid="garden-messages">
               {messages.length === 0 ? (
@@ -1861,6 +2407,11 @@ export default function Overlay({ onClose }: OverlayProps) {
               )}
             </div>
 
+            {attachNotice ? (
+              <p className="garden-status" role="status" data-testid="garden-attach-notice">
+                {attachNotice}
+              </p>
+            ) : null}
             {statusNote ? (
               <p className="garden-status" role="status">
                 {statusNote}

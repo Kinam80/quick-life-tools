@@ -127,4 +127,29 @@ describe("계산기 화면 (/calculator)", () => {
     );
     expect(within(dialog).getByRole("button", { name: "입장" })).toBeInTheDocument();
   });
+
+  it("동적 import 가 실패하면(이미 한 번 새로고침한 뒤) 새 버전 새로고침 안내를 보여 준다", async () => {
+    vi.resetModules();
+    vi.doMock("../calc-extra/Overlay", () => {
+      throw new Error("Failed to fetch dynamically imported module");
+    });
+    window.sessionStorage.setItem("calc-extra:reload-once", "1");
+    try {
+      const { default: FreshApp } = await import("../App");
+      const user = userEvent.setup();
+      window.location.hash = "#/calculator";
+      render(<FreshApp />);
+      await press(user, ["3", "0", "0", "0", "더하기", "더하기", "더하기"]);
+
+      expect(await screen.findByTestId("calc-update-notice")).toHaveTextContent(
+        "새 버전이 반영돼 새로고침이 필요해요.",
+      );
+      expect(screen.getByTestId("calc-update-reload")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {
+      window.sessionStorage.clear();
+      vi.doUnmock("../calc-extra/Overlay");
+      vi.resetModules();
+    }
+  });
 });

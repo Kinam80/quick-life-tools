@@ -9,6 +9,7 @@ import {
   pressCalcKey,
   type CalcState,
 } from "../lib/calculator";
+import { handleExtraLoadFailure, markExtraLoaded } from "../lib/extraLoadGuard";
 import { usePageMeta } from "../lib/seo";
 import { pushRecentTool } from "../lib/storage";
 import { TOOL_GUIDES } from "../lib/toolGuides";
@@ -59,6 +60,7 @@ export default function CalculatorPage() {
   const [state, setState] = useState<CalcState>(() => createInitialCalcState());
   const [extraPanel, setExtraPanel] = useState<ExtraPanel | null>(null);
   const [extraOpen, setExtraOpen] = useState(false);
+  const [extraLoadError, setExtraLoadError] = useState(false);
   const loadingExtraRef = useRef(false);
 
   useEffect(() => {
@@ -68,6 +70,10 @@ export default function CalculatorPage() {
   /**
    * 숨겨진 입구가 열릴 때만 화면 코드를 **필요할 때 불러옵니다(동적 import)**.
    * 첫 화면 번들(index.html·메인 JS)에는 이 화면에 대한 어떤 단서도 들어가지 않습니다.
+   *
+   * 배포 직후 예전 탭이 열어 둔 상태에서 청크 파일 이름이 바뀌면 이 import 가 404 로
+   * 실패합니다. 조용히 삼키지 않고 한 번만 자동 새로고침하고(무한 루프 방지),
+   * 그 뒤에도 실패하면 "새 버전이 반영돼 새로고침이 필요해요" 안내와 버튼을 보여 줍니다.
    */
   const openExtraPanel = useCallback(() => {
     if (extraPanel) {
@@ -76,13 +82,16 @@ export default function CalculatorPage() {
     }
     if (loadingExtraRef.current) return;
     loadingExtraRef.current = true;
+    setExtraLoadError(false);
     void import("../calc-extra/Overlay")
       .then((mod) => {
+        markExtraLoaded();
         setExtraPanel(() => mod.default);
         setExtraOpen(true);
       })
       .catch(() => {
         loadingExtraRef.current = false;
+        if (handleExtraLoadFailure() === "notice") setExtraLoadError(true);
       });
   }, [extraPanel]);
 
@@ -167,6 +176,20 @@ export default function CalculatorPage() {
         </div>
         <p className="calc-hint">키보드 숫자·연산자로도 계산할 수 있어요. C 로 처음부터 다시.</p>
       </section>
+
+      {extraLoadError ? (
+        <div className="calc-update-notice" role="alert" data-testid="calc-update-notice">
+          <span>새 버전이 반영돼 새로고침이 필요해요.</span>
+          <button
+            type="button"
+            className="calc-update-reload"
+            onClick={() => window.location.reload()}
+            data-testid="calc-update-reload"
+          >
+            새로고침
+          </button>
+        </div>
+      ) : null}
 
       <AdSlot placement="calculator" />
       <CrossToolLink toolId={TOOL.next.id} label={TOOL.next.label} />
