@@ -19,6 +19,16 @@ import {
   reconnectDelay,
 } from "./realtime";
 import {
+  ACTIVITY_EVENTS,
+  INACTIVITY_TICK_MS,
+  isInactive,
+} from "./inactivity";
+import {
+  MESSAGE_EXPIRY_CHECK_INTERVAL_MS,
+  filterActiveMessages,
+  isMessageExpired,
+} from "./retention";
+import {
   MAX_FILE_BYTES,
   SecretApiError,
   createInvite,
@@ -191,6 +201,22 @@ function formatTime(ts: number): string {
   return `${date.getMonth() + 1}/${date.getDate()} ${hh}:${mm}`;
 }
 
+/** 복호화된 첨부 미리보기(blob URL)를 해제합니다. */
+function releaseBlobEntry(entry: BlobEntry) {
+  try {
+    URL.revokeObjectURL(entry.url);
+  } catch {
+    /* 이미 해제됨 */
+  }
+  if (entry.downloadUrl && entry.downloadUrl !== entry.url) {
+    try {
+      URL.revokeObjectURL(entry.downloadUrl);
+    } catch {
+      /* 이미 해제됨 */
+    }
+  }
+}
+
 function expiryLabel(room: RoomInfo): string {
   if (!room.expires_at) return "직접 폭파할 때까지 유지";
   const date = new Date(room.expires_at * 1000);
@@ -321,6 +347,13 @@ export default function Overlay({ onClose }: OverlayProps) {
   const blurLockTimerRef = useRef<number | null>(null);
   // 마지막 사용자 조작 시각 — 방을 막 누른 직후의 가짜 blur 를 거르는 데 씁니다
   const lastInteractionRef = useRef(0);
+  // 5분 무활동 자동 잠금 — 마지막 사용자 입력(터치·클릭·마우스·키·스크롤 등) 시각과 확인 타이머
+  const lastActivityRef = useRef(Date.now());
+  const inactivityTimerRef = useRef<number | null>(null);
+  // 12시간 지난 메시지 자동 제거 — 가든이 열려 있는 동안 1분마다 확인하는 타이머
+  const expiryTimerRef = useRef<number | null>(null);
+  // 12시간 지난 메시지 정리 함수 참조 — 자동 잠금 이벤트 효과보다 아래에서 정의되므로 ref 로 전달
+  const pruneExpiredRef = useRef<() => void>(() => {});
   // 실시간 연결 유지(핑)·자동 재연결 예약 타이머와 즉시 재연결 함수
   const pingTimerRef = useRef<number | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -378,6 +411,7 @@ export default function Overlay({ onClose }: OverlayProps) {
   /** WebSocket 닫고 평문 메시지·파생 키·세션 참조·첨부 미리보기를 모두 비웁니다. */
   const wipeSecrets = useCallback(() => {
     stopRealtimeTimers();
+    stopInterval(expiryTimerRef);
     reconnectNowRef.current = null;
     const socket = socketRef.current;
     socketRef.current = null;
@@ -491,9 +525,18 @@ export default function Overlay({ onClose }: OverlayProps) {
         requestAutoLock("visibility");
         return;
       }
+      // 5분 넘게 입력 없이 돌아왔으면(모바일 절전·백그라운드에서 타이머가 멈춰 있었어도)
+      // 화면이 다시 보이자마자 계산기로 잠급니다 — Date.now() 기준이라 정확합니다.
+      if (isInactive(Date.now(), lastActivityRef.current)) {
+        stopInterval(inactivityTimerRef);
+        hideToCalculator();
+        return;
+      }
       clearPendingLock();
       stopTimer(blurLockTimerRef);
       handleReturnFromPicker();
+      // 돌아온 동안 12시간이 지난 메시지가 있으면 바로 정리합니다.
+      pruneExpiredRef.current();
       // 화면이 다시 보일 때 세션은 살아 있는데 소켓이 끊겨 있으면 바로 다시 연결합니다.
       reconnectNowRef.current?.();
     };
@@ -522,9 +565,15 @@ export default function Overlay({ onClose }: OverlayProps) {
       requestAutoLock("pagehide");
     };
     const onFocus = () => {
+      if (isInactive(Date.now(), lastActivityRef.current)) {
+        stopInterval(inactivityTimerRef);
+        hideToCalculator();
+        return;
+      }
       clearPendingLock();
       stopTimer(blurLockTimerRef);
       handleReturnFromPicker();
+      pruneExpiredRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("blur", onBlur);
@@ -555,6 +604,34 @@ export default function Overlay({ onClose }: OverlayProps) {
     };
   }, []);
 
+  // 5분(300,000ms) 무활동 자동 잠금 — 터치·클릭·마우스 이동/다운·키 입력·스크롤 등 어떤
+  // 사용자 입력이든 마지막 입력 시각을 갱신하고, 5분 동안 입력이 없으면 세션·메모리 상태를
+  // 안전하게 비우고 계산기 화면으로 자동 복귀합니다. 타이머가 백그라운드에서 늦게 울리거나
+  // 멈춰 있어도 Date.now() 기준으로 판정하기 때문에 시각만 지났으면 정확히 잠깁니다.
+  useEffect(() => {
+    let disposed = false;
+    const markActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
+    for (const type of ACTIVITY_EVENTS) {
+      window.addEventListener(type, markActivity, { capture: true, passive: true });
+    }
+    stopInterval(inactivityTimerRef);
+    inactivityTimerRef.current = window.setInterval(() => {
+      if (disposed) return;
+      if (!isInactive(Date.now(), lastActivityRef.current)) return;
+      stopInterval(inactivityTimerRef);
+      hideToCalculator();
+    }, INACTIVITY_TICK_MS);
+    return () => {
+      disposed = true;
+      stopInterval(inactivityTimerRef);
+      for (const type of ACTIVITY_EVENTS) {
+        window.removeEventListener(type, markActivity, true);
+      }
+    };
+  }, [hideToCalculator]);
+
   // 네트워크가 돌아오면 세션이 살아 있는 한 끊겨 있던 소켓을 바로 다시 연결합니다.
   useEffect(() => {
     const onOnline = () => reconnectNowRef.current?.();
@@ -566,6 +643,8 @@ export default function Overlay({ onClose }: OverlayProps) {
   useEffect(() => {
     return () => {
       stopRealtimeTimers();
+      stopInterval(expiryTimerRef);
+      stopInterval(inactivityTimerRef);
       reconnectNowRef.current = null;
       const socket = socketRef.current;
       socketRef.current = null;
@@ -661,6 +740,84 @@ export default function Overlay({ onClose }: OverlayProps) {
     });
   }, []);
 
+  /**
+   * 화면 상태에서 메시지를 걸러 내고, 사라진 메시지의 첨부 미리보기(blob URL)도 함께 해제합니다.
+   * (서버의 12시간 자동 삭제·방 폭파·`messages_expired` 알림이 모두 이 함수를 씁니다.)
+   */
+  const dropMessages = useCallback((shouldDrop: (message: ChatMessage) => boolean) => {
+    const previous = messagesRef.current;
+    if (previous.length === 0) return;
+    const removed = previous.filter(shouldDrop);
+    if (removed.length === 0) return;
+    const droppedIds = new Set(removed.map((message) => message.id));
+    const kept = previous.filter((message) => !droppedIds.has(message.id));
+    const droppedFiles = new Set<string>();
+    for (const message of removed) {
+      const att = message.attachment;
+      if (!att) continue;
+      droppedFiles.add(att.fileId);
+      const entry = blobsRef.current.get(att.fileId);
+      if (entry) {
+        releaseBlobEntry(entry);
+        blobsRef.current.delete(att.fileId);
+      }
+      loadsRef.current.delete(att.fileId);
+    }
+    messagesRef.current = kept;
+    setMessages(kept);
+    if (droppedFiles.size > 0) {
+      setAttachmentViews((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const fileId of droppedFiles) {
+          if (fileId in next) {
+            delete next[fileId];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      setLightbox((prev) => (prev && droppedFiles.has(prev.fileId) ? null : prev));
+    }
+  }, []);
+
+  /** 작성 시각 기준 12시간이 지난 메시지를 화면 상태에서 제거합니다(새로고침 없이 차례로 삭제). */
+  const pruneExpiredMessages = useCallback(() => {
+    if (messagesRef.current.length === 0) return;
+    const nowMs = Date.now();
+    if (!messagesRef.current.some((message) => isMessageExpired(message.createdAt, nowMs))) return;
+    dropMessages((message) => isMessageExpired(message.createdAt, nowMs));
+  }, [dropMessages]);
+
+  /** 서버가 알려 온 삭제된 메시지 id 들을 화면 상태에서 제거합니다. */
+  const removeMessagesByIds = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return;
+      const idSet = new Set(ids);
+      dropMessages((message) => idSet.has(message.id));
+    },
+    [dropMessages],
+  );
+
+  // 자동 잠금 이벤트 효과(visibilitychange·focus)가 부르는 정리 함수를 최신 것으로 유지합니다.
+  useEffect(() => {
+    pruneExpiredRef.current = pruneExpiredMessages;
+  }, [pruneExpiredMessages]);
+
+  // 가든이 열려 있는 동안 1분마다 확인 — 작성 시각 기준 12시간이 지난 메시지를 새로고침 없이
+  // 화면 상태에서 차례대로 제거합니다(사라지는 메시지의 첨부 미리보기 blob URL 도 함께 해제).
+  useEffect(() => {
+    if (!session) return;
+    pruneExpiredMessages();
+    stopInterval(expiryTimerRef);
+    expiryTimerRef.current = window.setInterval(() => {
+      pruneExpiredMessages();
+    }, MESSAGE_EXPIRY_CHECK_INTERVAL_MS);
+    return () => {
+      stopInterval(expiryTimerRef);
+    };
+  }, [session, pruneExpiredMessages]);
+
   /** 서버가 돌려준 읽음 상태(read_by: 메시지 id → 읽은 사람 목록)를 화면 메시지에 반영합니다. */
   const applyReadState = useCallback((state: Partial<ReadState> | null | undefined) => {
     const map = state?.read_by;
@@ -741,6 +898,8 @@ export default function Overlay({ onClose }: OverlayProps) {
           const merged = mergeMessages(messagesRef.current, opened);
           messagesRef.current = merged;
           setMessages(merged);
+          // 따라잡는 사이 12시간이 지난 메시지가 있으면 화면·첨부 캐시에서 정리합니다.
+          pruneExpiredRef.current();
           // 다시 연결되는 사이 새로 도착한 상대 메시지까지 읽음 처리합니다.
           if (freshPeer.length > 0) {
             const latest = freshPeer.reduce((a, b) => (b.createdAt >= a.createdAt ? b : a));
@@ -873,6 +1032,7 @@ export default function Overlay({ onClose }: OverlayProps) {
             message?: unknown;
             reads?: unknown;
             read_by?: unknown;
+            ids?: unknown;
           };
           if (record.type === "pong") {
             /* 핑에 대한 연결 유지 응답 — 조용히 무시합니다 */
@@ -889,6 +1049,12 @@ export default function Overlay({ onClose }: OverlayProps) {
             }
           } else if (record.type === "read") {
             applyReadState({ read_by: (record.read_by ?? {}) as Record<string, string[]> });
+          } else if (record.type === "messages_expired") {
+            // 서버의 12시간 자동 삭제(백그라운드 정리)가 지난 메시지를 지우면 화면에서도 바로 사라집니다.
+            const ids = Array.isArray(record.ids)
+              ? record.ids.filter((id): id is string => typeof id === "string")
+              : [];
+            removeMessagesByIds(ids);
           } else if (record.type === "room_deleted") {
             roomDeleted = true;
             stopInterval(pingTimerRef);
@@ -915,7 +1081,14 @@ export default function Overlay({ onClose }: OverlayProps) {
 
       connect(false);
     },
-    [appendMessage, applyReadState, clearAttachmentCache, sendRead, stopRealtimeTimers],
+    [
+      appendMessage,
+      applyReadState,
+      clearAttachmentCache,
+      removeMessagesByIds,
+      sendRead,
+      stopRealtimeTimers,
+    ],
   );
 
   const enterRoom = useCallback(
@@ -959,10 +1132,13 @@ export default function Overlay({ onClose }: OverlayProps) {
       try {
         const response = await fetchMessages(room.room_id, keys.authHash);
         if (sessionRef.current !== current) return;
-        const opened = await Promise.all(
+        const openedRaw = await Promise.all(
           response.messages.map((raw) => openMessage(raw, keys.key, clientId)),
         );
         if (sessionRef.current !== current) return;
+        // 작성 시각 기준 12시간이 지난 메시지는 서버가 지웠거나 조회에서 걸러 냈지만,
+        // 혹시 남아 있더라도 화면에는 띄우지 않습니다(방어적 필터).
+        const opened = filterActiveMessages(openedRaw, Date.now());
         messagesRef.current = opened;
         setMessages(opened);
         // 방에 들어와 불러온 마지막 메시지까지 읽음 처리 → 상대 화면의 '1' 이 '읽음' 으로 바뀝니다.

@@ -26,6 +26,8 @@ import { encryptFile, encryptMessage, deriveRoomKeys } from "./crypto";
 import { autoNicknameFor, DEVICE_ID_STORAGE_KEY, loadMineOverrides } from "./identity";
 import { loadPassToken, PASS_TOKEN_RE } from "./pass";
 import { DISCONNECTED_NOTE, PING_INTERVAL_MS, RECONNECT_NOTE } from "./realtime";
+import { INACTIVITY_LOCK_MS } from "./inactivity";
+import { MESSAGE_EXPIRY_CHECK_INTERVAL_MS } from "./retention";
 
 const heicMocks = vi.hoisted(() => ({ convertHeicToJpeg: vi.fn() }));
 vi.mock("./heic", async (importOriginal) => {
@@ -2017,5 +2019,283 @@ describe("시크릿 가든 — HEIC/HEIF 사진 인라인 변환", () => {
     );
     expect(screen.queryByTestId("garden-image")).not.toBeInTheDocument();
     expect(screen.getByTestId("garden-download")).toBeInTheDocument();
+  });
+});
+
+describe("시크릿 가든 — 5분 무활동 자동 잠금 · 12시간 메시지 자동 삭제", () => {
+  const otherDeviceId = "other-device-0008";
+  const BASE_MS = new Date("2027-01-01T12:00:00+09:00").getTime();
+  const BASE_SEC = Math.floor(BASE_MS / 1000);
+
+  let blobStore: Map<string, Uint8Array<ArrayBuffer>>;
+  let urlSeq: number;
+
+  function setVisibility(state: "hidden" | "visible") {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  }
+
+  function restoreVisibility() {
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    vi.mocked(listRooms).mockResolvedValue({ ok: true, rooms: [ROOM_SUMMARY] });
+    vi.mocked(joinRoom).mockResolvedValue({ ok: true, room: ROOM_INFO });
+    vi.mocked(fetchMessages).mockResolvedValue({ ok: true, room: ROOM_INFO, messages: [] });
+    vi.mocked(markRead).mockResolvedValue(EMPTY_READS);
+    vi.mocked(deleteFile).mockResolvedValue({ ok: true, deleted: true });
+
+    blobStore = new Map();
+    urlSeq = 0;
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => `blob:ttl-${++urlSeq}`),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    vi.mocked(fetchFile).mockImplementation(async (_roomId, fileId) => {
+      const stored = blobStore.get(fileId);
+      if (!stored) {
+        throw new SecretApiError("file_not_found", 404, "파일을 찾을 수 없어요.");
+      }
+      return new Uint8Array(stored);
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    restoreVisibility();
+  });
+
+  async function enterRoom(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole("button", { name: /기남/ }));
+    await user.type(screen.getByLabelText("비밀번호"), "1234");
+    await user.click(screen.getByRole("button", { name: "입장" }));
+    await screen.findByTestId("garden-my-nickname");
+    await act(async () => {
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+  }
+
+  async function encryptedText(text: string) {
+    const keys = await deriveRoomKeys("기남", "1234");
+    return encryptMessage(keys.key, { nickname: "게스트 0002", text });
+  }
+
+  async function encryptedImage(input: { id: string; fileId: string; name: string; createdAt: number }) {
+    const keys = await deriveRoomKeys("기남", "1234");
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, input.id.length]);
+    const blob = await encryptFile(keys.key, bytes);
+    blobStore.set(input.fileId, new Uint8Array(blob.data));
+    const encrypted = await encryptMessage(keys.key, {
+      nickname: "게스트 0002",
+      text: "",
+      attachment: {
+        fileId: input.fileId,
+        name: input.name,
+        mime: "image/png",
+        size: bytes.length,
+        iv: blob.iv,
+      },
+    });
+    return {
+      id: input.id,
+      ciphertext: encrypted.ciphertext,
+      iv: encrypted.iv,
+      client_id: otherDeviceId,
+      created_at: input.createdAt,
+      read_by: [otherDeviceId],
+    };
+  }
+
+  it("5분(300,000ms) 동안 입력이 없으면 세션을 비우고 계산기로 자동 복귀하며, 입력이 있으면 5분이 다시 시작된다", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<Overlay onClose={onClose} />);
+    await enterRoom(user);
+    const ws = FakeWebSocket.instances.at(-1)!;
+
+    // 4분 59초 시점 — 아직 잠기지 않는다
+    now += INACTIVITY_LOCK_MS - 1_000;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("garden-messages")).toBeInTheDocument();
+
+    // 사용자 입력(키 입력) — 5분이 다시 시작된다
+    fireEvent.keyDown(window, { key: "a" });
+    now += 4 * 60 * 1000;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_200));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId("garden-messages")).toBeInTheDocument();
+
+    // 마지막 입력에서 5분이 지나면 계산기로 복귀하고 세션·메모리(소켓)도 정리된다
+    now += 60 * 1000;
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 2_500 });
+    await waitFor(() => expect(screen.queryByTestId("garden-messages")).not.toBeInTheDocument());
+    expect(ws.readyState).toBe(FakeWebSocket.CLOSED);
+  });
+
+  it("파일 선택창 유예로 화면이 가려진 채 5분 넘게 지나 다시 보이면(visibilitychange) 복귀 즉시 계산기로 잠긴다", async () => {
+    let now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    render(<Overlay onClose={onClose} />);
+    await enterRoom(user);
+
+    const inputClick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => {});
+    await user.click(screen.getByTestId("garden-attach-button"));
+    setVisibility("hidden");
+    expect(onClose).not.toHaveBeenCalled(); // 선택창 유예 중에는 아직 잠기지 않는다
+
+    // 타이머가 멈춘 절전 상태처럼 시각만 5분 넘게 흘렀다(백그라운드에서는 타이머가 안 울릴 수 있음)
+    now += INACTIVITY_LOCK_MS + 30_000;
+    setVisibility("visible");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTestId("garden-messages")).not.toBeInTheDocument());
+    inputClick.mockRestore();
+  });
+
+  it("가든이 열려 있는 동안 1분마다 확인해 작성 시각 기준 12시간이 지난 메시지를 새로고침 없이 차례로 사라지게 한다", async () => {
+    let now = BASE_MS;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    // 1분 주기 자동 제거 인터벌의 콜백을 가로채 직접 실행한다(실제 60초를 기다리지 않도록)
+    let expiryTick: (() => void) | null = null;
+    const realSetInterval = window.setInterval.bind(window);
+    vi.spyOn(window, "setInterval").mockImplementation(((
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
+      if (
+        timeout === MESSAGE_EXPIRY_CHECK_INTERVAL_MS &&
+        expiryTick === null &&
+        typeof handler === "function"
+      ) {
+        expiryTick = handler as () => void;
+        return 777_001;
+      }
+      return realSetInterval(handler, timeout, ...args);
+    }) as unknown as typeof window.setInterval);
+
+    const oldText = await encryptedText("13시간 전 메시지");
+    const edgeText = await encryptedText("11시간 59분 메시지");
+    const freshText = await encryptedText("2시간 전 메시지");
+    vi.mocked(fetchMessages).mockResolvedValue({
+      ok: true,
+      room: ROOM_INFO,
+      messages: [
+        {
+          id: "m-old",
+          ...oldText,
+          client_id: otherDeviceId,
+          created_at: BASE_SEC - 13 * 3600,
+          read_by: [otherDeviceId],
+        },
+        {
+          id: "m-edge",
+          ...edgeText,
+          client_id: otherDeviceId,
+          // 지금(BASE)부터 30초 뒤에 딱 12시간이 된다
+          created_at: BASE_SEC - 43_200 + 30,
+          read_by: [otherDeviceId],
+        },
+        {
+          id: "m-fresh",
+          ...freshText,
+          client_id: otherDeviceId,
+          created_at: BASE_SEC - 2 * 3600,
+          read_by: [otherDeviceId],
+        },
+      ],
+    });
+
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+
+    // 입장 시점에 이미 12시간이 지난 메시지(13시간 전)는 화면에 뜨지 않는다
+    expect(expiryTick).not.toBeNull();
+    expect(screen.getByText("11시간 59분 메시지")).toBeInTheDocument();
+    expect(screen.getByText("2시간 전 메시지")).toBeInTheDocument();
+    expect(screen.queryByText("13시간 전 메시지")).not.toBeInTheDocument();
+    expect(screen.getAllByTestId("garden-message")).toHaveLength(2);
+
+    // 1분 주기 확인 — 11시간 59분 메시지가 12시간을 넘기자 새로고침 없이 사라진다
+    now = BASE_MS + 45_000;
+    act(() => {
+      expiryTick!();
+    });
+    expect(screen.queryByText("11시간 59분 메시지")).not.toBeInTheDocument();
+    expect(screen.getByText("2시간 전 메시지")).toBeInTheDocument();
+    expect(screen.getAllByTestId("garden-message")).toHaveLength(1);
+
+    // 2시간 전 메시지도 작성 시각 기준 12시간이 지나면 사라져 빈 대화가 된다(하루 동안 채팅 안 하면 전부 삭제)
+    now = BASE_MS + 10 * 3600 * 1000 + 1_000;
+    act(() => {
+      expiryTick!();
+    });
+    expect(screen.queryByText("2시간 전 메시지")).not.toBeInTheDocument();
+    expect(screen.getByText(/아직 대화가 없어요/)).toBeInTheDocument();
+    expect(screen.queryAllByTestId("garden-message")).toHaveLength(0);
+  });
+
+  it("서버가 12시간 자동 삭제(messages_expired)를 알려 오면 화면에서 바로 사라지고 첨부 미리보기도 정리된다", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const image = await encryptedImage({
+      id: "m-img",
+      fileId: "a".repeat(32),
+      name: "지난사진.png",
+      createdAt: nowSec - 60,
+    });
+    const text = await encryptedText("지난 글");
+    vi.mocked(fetchMessages).mockResolvedValue({
+      ok: true,
+      room: ROOM_INFO,
+      messages: [
+        image,
+        {
+          id: "m-text",
+          ...text,
+          client_id: otherDeviceId,
+          created_at: nowSec - 60,
+          read_by: [otherDeviceId],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(<Overlay onClose={() => {}} />);
+    await enterRoom(user);
+    expect(await screen.findByTestId("garden-image")).toBeInTheDocument();
+    expect(screen.getByText("지난 글")).toBeInTheDocument();
+    expect(screen.getAllByTestId("garden-message")).toHaveLength(2);
+
+    const ws = FakeWebSocket.instances.at(-1)!;
+    act(() => {
+      ws.emit({ type: "messages_expired", ids: ["m-img", "m-text"] });
+    });
+
+    expect(screen.queryByTestId("garden-image")).not.toBeInTheDocument();
+    expect(screen.queryByText("지난 글")).not.toBeInTheDocument();
+    expect(screen.getByText(/아직 대화가 없어요/)).toBeInTheDocument();
+    // 사라진 사진의 미리보기 blob URL 도 메모리에서 해제했다
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:ttl-1");
   });
 });
